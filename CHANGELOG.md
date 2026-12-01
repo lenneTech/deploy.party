@@ -1,3 +1,10 @@
+## [2.21.4](https://github.com/lenneTech/deploy.party/compare/v2.21.3...v2.21.4) (2026-12-01)
+
+
+### Bug Fixes
+
+* **docker:** run api and app on Node 22.23.5 instead of Node 21 (EOL) ([6b78e0d](https://github.com/lenneTech/deploy.party/commit/6b78e0d938f9002284213d2837640bbb891f022a))
+
 ## [2.21.3](https://github.com/lenneTech/deploy.party/compare/v2.21.2...v2.21.3) (2026-11-26)
 
 
