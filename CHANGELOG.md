@@ -1,3 +1,10 @@
+## [2.21.5](https://github.com/lenneTech/deploy.party/compare/v2.21.4...v2.21.5) (2026-12-01)
+
+
+### Bug Fixes
+
+* **docker:** install docker-cli-buildx so compose builds keep using BuildKit ([7be7543](https://github.com/lenneTech/deploy.party/commit/7be7543ba9183f247805cbe8938da9975504fe89)), closes [#1](https://github.com/lenneTech/deploy.party/issues/1)
+
 ## [2.21.4](https://github.com/lenneTech/deploy.party/compare/v2.21.3...v2.21.4) (2026-12-01)
 
 
