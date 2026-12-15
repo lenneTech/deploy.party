@@ -44,16 +44,16 @@ export class Source extends PersistenceModel {
 
   @Restricted(RoleEnum.S_EVERYONE)
   @Field(() => String, {
-    description: 'url of Source',
-    nullable: false,
+    description: 'url of Source (empty for SSH sources)',
+    nullable: true,
   })
   @Prop()
   url: string = undefined;
 
   @Restricted(RoleEnum.S_EVERYONE)
   @Field(() => String, {
-    description: 'token of Source',
-    nullable: false,
+    description: 'token of Source (empty for SSH sources)',
+    nullable: true,
   })
   @Prop()
   token: string = undefined;
@@ -68,6 +68,36 @@ export class Source extends PersistenceModel {
   })
   @Prop()
   webhookSecret: string = undefined;
+
+  /**
+   * Public half of the key deploy.party clones an SSH source with. Created by deploy.party together with
+   * the source; the repository owner grants it read access.
+   */
+  @Field(() => String, {
+    description: 'Public SSH key deploy.party clones this source with (SSH sources only)',
+    nullable: true,
+  })
+  @Prop()
+  sshPublicKey: string = undefined;
+
+  /**
+   * Host key(s) of the Git server in known_hosts format. A clone accepts exactly these; without one the
+   * clone of an SSH source fails.
+   */
+  @Restricted(RoleEnum.S_EVERYONE)
+  @Field(() => String, {
+    description: 'Host key(s) of the Git server in known_hosts format (SSH sources only)',
+    nullable: true,
+  })
+  @Prop()
+  sshKnownHosts: string = undefined;
+
+  /**
+   * Private half of the clone key. It never leaves the API: there is no GraphQL field for it, and
+   * `select: false` keeps it out of every query that does not ask for it by name (SourceService.getSshCredentials).
+   */
+  @Prop({ select: false })
+  sshPrivateKey: string = undefined;
 
   @Field(() => Team, {
     description: 'team of Source',

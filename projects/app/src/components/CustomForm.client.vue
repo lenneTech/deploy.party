@@ -95,6 +95,7 @@ const formSchema = toTypedSchema(
       id: string().required(),
     }).required(),
     repositoryId: string().required(),
+    repositoryUrl: string().nullable(),
     skipCiPatterns: array().of(string()).default(['[skip ci]', '[ci skip]', '[no ci]', '[skip build]']).nullable(),
     source: object({
       id: string().required(),
@@ -119,6 +120,9 @@ const {
 function applyTagPatternTemplate(pattern: string) {
   setFieldValue('tagPattern', pattern);
 }
+
+/** SSH sources have no API to list repositories and branches: URL, project ID and branch are typed in. */
+const isSshSource = computed(() => sources?.find((e) => e.id === values.value?.source?.id)?.type === SourceType.SSH);
 
 watchDebounced(
   () => values.value,
@@ -149,6 +153,10 @@ onMounted(() => {
 });
 
 async function onSourceChanged(sourceId: string, repositoryId?: string) {
+  if (sources?.find((e) => e.id === sourceId)?.type === SourceType.SSH) {
+    loadingGitlab.value = false;
+    return;
+  }
   loadingGitlab.value = true;
   await loadProjects(sourceId);
   if (repositoryId) {
@@ -257,7 +265,9 @@ async function submit() {
 
   if (data && data.repositoryId) {
     const source = sources?.find((e) => e.id === data.source.id);
-    if (source?.type === SourceType.GITLAB) {
+    if (source?.type === SourceType.SSH) {
+      // Repository URL and project ID come from the form; the owner of the Git server adds the webhook.
+    } else if (source?.type === SourceType.GITLAB) {
       const { addProjectWebhook } = useGitlab(source!);
       const project = gitProjects.value.find((e) => Number(e.id) === Number(data.repositoryId));
       if (project) {
@@ -368,7 +378,39 @@ async function submit() {
           </template>
         </FormRow>
 
-        <FormRow>
+        <template v-if="isSshSource">
+          <FormRow>
+            <template #label> Repository URL </template>
+            <template #help> SSH address of the repository, as the Git server shows it for cloning </template>
+            <template #default>
+              <FormInput
+                name="repositoryUrl"
+                class="w-full mx-auto max-w-2xl"
+                type="text"
+                placeholder="git@git.example.com:group/repo.git"
+                :disabled="disabled"
+              />
+            </template>
+          </FormRow>
+
+          <FormRow>
+            <template #label> Project ID </template>
+            <template #help>
+              ID of the project on the Git server (GitLab: project overview). Webhooks name the project by this ID.
+            </template>
+            <template #default>
+              <FormInput
+                name="repositoryId"
+                class="w-full mx-auto max-w-2xl"
+                type="text"
+                placeholder="e.g. 148"
+                :disabled="disabled"
+              />
+            </template>
+          </FormRow>
+        </template>
+
+        <FormRow v-else>
           <template #label> Repository </template>
           <template #help> Select the repository from your container </template>
           <template #default>
@@ -402,7 +444,16 @@ async function submit() {
           <template #label> Branch </template>
           <template #help> Select the branch to be deployed </template>
           <template #default>
+            <FormInput
+              v-if="isSshSource"
+              name="branch"
+              class="w-full mx-auto max-w-2xl"
+              type="text"
+              placeholder="main"
+              :disabled="disabled"
+            />
             <FormSelect
+              v-else
               name="branch"
               class="w-full mx-auto max-w-2xl"
               placeholder="Select a branch"
@@ -432,7 +483,16 @@ async function submit() {
             <template #label> Tag </template>
             <template #help> Select the specific tag to be deployed </template>
             <template #default>
+              <FormInput
+                v-if="isSshSource"
+                name="tag"
+                class="w-full mx-auto max-w-2xl"
+                type="text"
+                placeholder="v1.0.0"
+                :disabled="disabled"
+              />
               <FormSelect
+                v-else
                 name="tag"
                 class="w-full mx-auto max-w-2xl"
                 placeholder="Select a tag"

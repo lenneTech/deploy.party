@@ -1,12 +1,10 @@
 import {Container} from '../../container/container.model';
 import {Registry} from '../../registry/registry.model';
 import {DeploymentType} from "../../container/enums/deployment-type.enum";
+import {containerImageName} from "../../../common/helpers/registry-image.helper";
 
 export function dockerCompose(container: Container) {
-  const imageUrl =
-    container.repositoryUrl.includes('gitlab') && (container.registry as Registry).url.includes('gitlab')
-      ? container.repositoryUrl.replace(/^https?:\/\//, '').replace(/([^\/]+)/, '$1:5050')
-      : `${(container.registry as Registry).url}/${container.id}`;
+  const imageUrl = containerImageName(container.repositoryUrl, (container.registry as Registry).url, container.id);
 
   const hostOnly = container.url.replace('https://', '').replace('http://', '');
   const middlewares: Array<string> = [];

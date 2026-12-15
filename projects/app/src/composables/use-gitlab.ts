@@ -4,7 +4,9 @@ import { useLoader } from '~/composables/use-loader';
 
 export function useGitlab(source: Source) {
   const config = useRuntimeConfig();
-  const apiUrl = source.url.includes('/api/') ? source.url : source.url + '/api/v4';
+  // Only GitLab sources reach here, and they always have a URL (only SSH sources have none).
+  const url = source.url ?? '';
+  const apiUrl = url.includes('/api/') ? url : url + '/api/v4';
   const { start, stop } = useLoader();
 
   async function getGroups() {

@@ -1681,18 +1681,22 @@ export interface Source {
   id?: Maybe<Scalars['ID']['output']>;
   /** name of Source */
   name: Scalars['String']['output'];
+  /** Host key(s) of the Git server in known_hosts format (SSH sources only) */
+  sshKnownHosts?: Maybe<Scalars['String']['output']>;
+  /** Public SSH key deploy.party clones this source with (SSH sources only) */
+  sshPublicKey?: Maybe<Scalars['String']['output']>;
   /** team of Source */
   team?: Maybe<Team>;
-  /** token of Source */
-  token: Scalars['String']['output'];
+  /** token of Source (empty for SSH sources) */
+  token?: Maybe<Scalars['String']['output']>;
   /** type of Source */
   type: SourceType;
   /** Updated date */
   updatedAt?: Maybe<Scalars['Date']['output']>;
   /** ID of the user who updated the object */
   updatedBy?: Maybe<User>;
-  /** url of Source */
-  url: Scalars['String']['output'];
+  /** url of Source (empty for SSH sources) */
+  url?: Maybe<Scalars['String']['output']>;
   /** Secret that GitLab sends as X-Gitlab-Token with the webhooks of this source */
   webhookSecret?: Maybe<Scalars['String']['output']>;
 }
@@ -1701,6 +1705,8 @@ export interface Source {
 export interface SourceCreateInput {
   /** Name of Source */
   name: Scalars['String']['input'];
+  /** Host key(s) of the Git server in known_hosts format, as ssh-keyscan prints them (SSH sources only) */
+  sshKnownHosts?: InputMaybe<Scalars['String']['input']>;
   /** Team of Source */
   team: Scalars['String']['input'];
   /** Token of Source */
@@ -1715,6 +1721,8 @@ export interface SourceCreateInput {
 export interface SourceInput {
   /** Name of Source */
   name?: InputMaybe<Scalars['String']['input']>;
+  /** Host key(s) of the Git server in known_hosts format, as ssh-keyscan prints them (SSH sources only) */
+  sshKnownHosts?: InputMaybe<Scalars['String']['input']>;
   /** Team of Source */
   team?: InputMaybe<Scalars['String']['input']>;
   /** Token of Source */
@@ -1728,7 +1736,8 @@ export interface SourceInput {
 /** Type of Source */
 export enum SourceType {
   GITHUB = 'GITHUB',
-  GITLAB = 'GITLAB'
+  GITLAB = 'GITLAB',
+  SSH = 'SSH'
 }
 
 export interface Subscription {

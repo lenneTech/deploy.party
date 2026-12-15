@@ -8,6 +8,7 @@ RUN apk update && apk add --no-cache \
     docker-cli-compose \
     docker-cli-buildx \
     git \
+    openssh-client \
     apache2-utils \
     sed \
     curl

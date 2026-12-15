@@ -4,7 +4,9 @@ import { useLoader } from '~/composables/use-loader';
 
 export function useGithub(source: Source) {
   const config = useRuntimeConfig();
-  const apiUrl = source.url.includes('//api.') ? source.url : 'https://api.github.com';
+  // Only GitHub sources reach here, and they always have a URL (only SSH sources have none).
+  const url = source.url ?? '';
+  const apiUrl = url.includes('//api.') ? url : 'https://api.github.com';
   const { start, stop } = useLoader();
 
   async function getRepos() {

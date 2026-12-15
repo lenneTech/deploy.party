@@ -14,6 +14,7 @@ import {DockerService} from "../../common/services/docker.service";
 import {FileService} from "../../common/services/file.service";
 import {BullModule} from "@nestjs/bull";
 import {BuildProcessor} from "./processors/build.processor";
+import {SourceModule} from "../source/source.module";
 
 /**
  * Build module
@@ -38,6 +39,7 @@ import {BuildProcessor} from "./processors/build.processor";
     forwardRef(() => TeamModule),
     forwardRef(() => ProjectModule),
     forwardRef(() => WebPushModule),
+    SourceModule,
   ],
   controllers: [WebhookController],
   providers: [

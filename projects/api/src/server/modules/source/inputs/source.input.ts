@@ -51,6 +51,13 @@ export class SourceInput {
 
   @Restricted(RoleEnum.S_EVERYONE)
   @Field(() => String, {
+    description: 'Host key(s) of the Git server in known_hosts format, as ssh-keyscan prints them (SSH sources only)',
+    nullable: true,
+  })
+  sshKnownHosts?: string | null = undefined;
+
+  @Restricted(RoleEnum.S_EVERYONE)
+  @Field(() => String, {
     description: 'Team of Source',
     nullable: true,
   })

@@ -4,21 +4,15 @@ import {Registry} from "../../../../registry/registry.model";
 import {DeploymentType} from "../../../enums/deployment-type.enum";
 import {ContainerVolumeType} from "../../../enums/container-volume-types.enum";
 import { getBasicAuthUsersLabelValue } from "../../../../../common/helpers/basic-auth.helper";
+import { containerImageName } from "../../../../../common/helpers/registry-image.helper";
 
 export async function getStaticCompose(container: Container, build?: Build): Promise<string> {
   const hostOnly = container.url.replace('https://', '').replace('http://', '');
   const dockerCompose: Array<string> = [];
   const middlewares: Array<string> = [];
 
-  const getImageUrl = (container: Container) => {
-    let imageUrl;
-    if (container.repositoryUrl?.includes('gitlab') && (container.registry as Registry).url?.includes('gitlab')) {
-      imageUrl = container.repositoryUrl.replace(/^https?:\/\//, '').replace(/([^\/]+)/, '$1:5050');
-    } else {
-      imageUrl = `${(container.registry as Registry).url}/${container.id}`;
-    }
-    return imageUrl;
-  }
+  const getImageUrl = (container: Container) =>
+    containerImageName(container.repositoryUrl, (container.registry as Registry).url, container.id);
 
   const getSource = (container: Container) => {
     return container.deploymentType === DeploymentType.TAG ? container.tag : container.branch;

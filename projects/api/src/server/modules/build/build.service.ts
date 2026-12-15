@@ -8,7 +8,7 @@ import {Container} from '../container/container.model';
 import {ContainerService} from '../container/container.service';
 import {Build, BuildDocument} from './build.model';
 import {BuildStatus} from './enums/build-status.enum';
-import {buildGitCloneArgs, buildGitCredentialEnv} from './git-clone.helper';
+import {buildGitCloneArgs, buildGitCredentialEnv, buildGitSshCloneArgs, buildGitSshEnv} from './git-clone.helper';
 import {ContainerStatus} from "../container/enums/container-status.enum";
 import {WebPushService} from "../web-push/web-push.service";
 import {ProjectService} from "../project/project.service";
@@ -22,6 +22,11 @@ import {AdditionalBuildInfos} from "../../common/interfaces/additional-build-inf
 import {DeploymentType} from "../container/enums/deployment-type.enum";
 import * as console from "node:console";
 import {promises as fs} from "fs";
+import {tmpdir} from "os";
+import {join} from "path";
+import {Source} from "../source/source.model";
+import {SourceService} from "../source/source.service";
+import {SourceType} from "../source/enums/source-type.enum";
 import envConfig from "../../../config.env";
 import {StackDeployVerificationError} from "../../common/helpers/stack-deploy-verification.helper";
 
@@ -53,7 +58,8 @@ export class BuildService extends CrudService<Build> {
     @Inject(forwardRef(() => WebPushService))
     private webPushService: WebPushService,
     private fileService: FileService,
-    @InjectQueue('build') private buildQueue: Queue
+    @InjectQueue('build') private buildQueue: Queue,
+    private sourceService: SourceService,
   ) {
     super({mainDbModel: buildModel, mainModelConstructor: Build});
   }
@@ -412,15 +418,16 @@ export class BuildService extends CrudService<Build> {
       // log of a failed clone.
       // DEV-4081: no shell. The branch or tag can come from the webhook and goes to git as one
       // argument; a name with shell or git special characters is rejected before git runs.
-      await execa(
-        'git',
-        buildGitCloneArgs({
-          branch: this.containerService.getContainerSource(container),
-          repositoryUrl: container.repositoryUrl,
-          target: `${this.dockerService.getPath(container)}/code`,
-        }),
-        {env: buildGitCredentialEnv(token)}
-      );
+      const cloneOptions = {
+        branch: this.containerService.getContainerSource(container),
+        repositoryUrl: container.repositoryUrl,
+        target: `${this.dockerService.getPath(container)}/code`,
+      };
+      if ((container.source as Source)?.type === SourceType.SSH) {
+        await this.cloneOverSsh(container.source as Source, cloneOptions);
+      } else {
+        await execa('git', buildGitCloneArgs(cloneOptions), {env: buildGitCredentialEnv(token)});
+      }
       return true;
     } catch (e) {
       console.error(e);
@@ -431,6 +438,31 @@ export class BuildService extends CrudService<Build> {
       await this.setBuildStatus(build.id, BuildStatus.FAILED, additionalInfos);
       await this.checkALlBuildsOfContainerFailed(container);
       return false;
+    }
+  }
+
+  /**
+   * Clones an SSH source with its own key, accepting only the host key stored on the source. Key and
+   * host key live in a private temporary folder for the duration of the clone only.
+   */
+  protected async cloneOverSsh(source: Source, options: {branch: string; repositoryUrl: string; target: string}): Promise<void> {
+    const {knownHosts, privateKey} = await this.sourceService.getSshCredentials(getStringIds(source));
+    if (!privateKey) {
+      throw new Error(`Source ${source.name} has no SSH key. Save the source again to create one.`);
+    }
+    if (!knownHosts) {
+      throw new Error(`Source ${source.name} has no host key of the Git server. Add it (known_hosts line, e.g. from ssh-keyscan) to the source first.`);
+    }
+
+    const dir = await fs.mkdtemp(join(tmpdir(), 'deploy-party-ssh-'));
+    try {
+      const identityFile = join(dir, 'id');
+      const knownHostsFile = join(dir, 'known_hosts');
+      await fs.writeFile(identityFile, privateKey, {mode: 0o600});
+      await fs.writeFile(knownHostsFile, knownHosts, {mode: 0o600});
+      await execa('git', buildGitSshCloneArgs(options), {env: buildGitSshEnv({identityFile, knownHostsFile})});
+    } finally {
+      await fs.rm(dir, {force: true, recursive: true});
     }
   }
 }

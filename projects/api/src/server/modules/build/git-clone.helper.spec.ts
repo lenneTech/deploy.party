@@ -1,4 +1,4 @@
-import { buildGitCloneArgs, buildGitCredentialEnv } from './git-clone.helper';
+import { assertSshRepositoryUrl, buildGitCloneArgs, buildGitCredentialEnv, buildGitSshCloneArgs, buildGitSshEnv } from './git-clone.helper';
 
 /**
  * DEV-4027: the clone token must never end up in the cloned repository.
@@ -63,5 +63,86 @@ describe('git clone without the token in the URL and without a shell', () => {
 
   it('never prompts for credentials, so a wrong token fails the build instead of hanging it', () => {
     expect(buildGitCredentialEnv(token).GIT_TERMINAL_PROMPT).toBe('0');
+  });
+});
+
+/**
+ * Sources that only allow SSH (a GitLab that is closed to the outside except for SSH with keys).
+ * deploy.party clones them with the source's own key and accepts only the host key stored on the
+ * source: an unknown or changed host key stops the clone instead of building code from an unknown
+ * server.
+ */
+describe('git clone over SSH', () => {
+  it('clones the SSH URL unchanged, without a shell and without credentials in the arguments', () => {
+    expect(buildGitSshCloneArgs({ branch: 'main', repositoryUrl: 'git@git.example.com:group/repo.git', target: '/data/x/code' })).toEqual([
+      'clone',
+      '-b',
+      'main',
+      '--',
+      'git@git.example.com:group/repo.git',
+      '/data/x/code',
+    ]);
+    expect(buildGitSshCloneArgs({ branch: 'main', repositoryUrl: 'ssh://git@git.example.com:2222/group/repo.git', target: '/x' })[4]).toBe(
+      'ssh://git@git.example.com:2222/group/repo.git',
+    );
+  });
+
+  it('accepts the URL forms GitLab shows for SSH', () => {
+    for (const url of [
+      'git@git.example.com:group/repo.git',
+      'git@git.example.com:group/sub-group/repo_name.git',
+      'git@git.example.com:/srv/git/repo.git',
+      'ssh://git@git.example.com/group/repo.git',
+      'ssh://git@git.example.com:2222/group/repo.git',
+      'ssh://git.example.com/group/repo',
+    ]) {
+      expect(assertSshRepositoryUrl(url)).toBe(url);
+    }
+  });
+
+  it('rejects anything that is not a plain SSH remote', () => {
+    for (const url of [
+      'https://git.example.com/group/repo.git',
+      'git.example.com/group/repo.git',
+      'file:///etc',
+      '/etc/passwd',
+      'ext::sh -c id',
+      'git@-oProxyCommand=id:repo',
+      '-oProxyCommand=id',
+      'git@git.example.com:-repo',
+      'ssh://-oProxyCommand=id/repo',
+      'git@git.example.com:group/repo.git; id',
+      'git@git.example.com:group/repo.git id',
+      'git@git.example.com:../repo',
+      '',
+    ]) {
+      expect(() => assertSshRepositoryUrl(url)).toThrow('Invalid SSH repository URL');
+    }
+  });
+
+  it('validates the branch like the https clone', () => {
+    expect(() => buildGitSshCloneArgs({ branch: 'v1$(id)', repositoryUrl: 'git@git.example.com:a/b.git', target: '/x' })).toThrow(
+      'Invalid branch or tag name',
+    );
+  });
+
+  it('runs ssh with the source key only, the stored host key only and never interactively', () => {
+    const env = buildGitSshEnv({ identityFile: '/tmp/deploy-party-ssh-a1/id', knownHostsFile: '/tmp/deploy-party-ssh-a1/known_hosts' });
+    const command = env.GIT_SSH_COMMAND;
+
+    expect(command).toContain("-i '/tmp/deploy-party-ssh-a1/id'");
+    expect(command).toContain('-o IdentitiesOnly=yes');
+    expect(command).toContain('-o IdentityAgent=none');
+    expect(command).toContain("-o UserKnownHostsFile='/tmp/deploy-party-ssh-a1/known_hosts'");
+    expect(command).toContain('-o GlobalKnownHostsFile=/dev/null');
+    expect(command).toContain('-o StrictHostKeyChecking=yes');
+    expect(command).toContain('-o BatchMode=yes');
+    expect(command).toContain('-F /dev/null');
+    expect(env.GIT_TERMINAL_PROMPT).toBe('0');
+  });
+
+  it('refuses file paths that would break out of the quoted ssh command', () => {
+    expect(() => buildGitSshEnv({ identityFile: "/tmp/a'; id; '", knownHostsFile: '/tmp/k' })).toThrow('Invalid path');
+    expect(() => buildGitSshEnv({ identityFile: '/tmp/a', knownHostsFile: 'relative/known_hosts' })).toThrow('Invalid path');
   });
 });
