@@ -1,3 +1,15 @@
+# [2.22.0](https://github.com/lenneTech/deploy.party/compare/v2.21.5...v2.22.0) (2026-12-15)
+
+
+### Bug Fixes
+
+* **docker:** run api and app on Node 22.24.0 (security release) ([18a1f0c](https://github.com/lenneTech/deploy.party/commit/18a1f0c153d47c18ccf58d99cce5d397c0f680f3))
+
+
+### Features
+
+* **source:** clone from Git servers that only allow SSH ([6bff0ca](https://github.com/lenneTech/deploy.party/commit/6bff0ca294c655b80234cd5f337642ff4ad9e178))
+
 ## [2.21.5](https://github.com/lenneTech/deploy.party/compare/v2.21.4...v2.21.5) (2026-12-01)
 
 
