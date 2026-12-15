@@ -68,7 +68,7 @@
     "update": "node extras/sync-packages.mjs"
   },
   "engines": {
-    "node": ">= 20"
+    "node": "^22.24.0 || ^24.24.0 || >=26.15.0"
   },
   "dependencies": {
     "@apollo/gateway": "2.9.3",
