@@ -4,6 +4,7 @@ import {ApiOperation, ApiResponse} from "@nestjs/swagger";
 import {User} from "../user/user.model";
 import {CurrentUser, getStringIds, RoleEnum, Roles} from "@lenne.tech/nest-server";
 import {FileInterceptor} from "@nestjs/platform-express";
+import {DeployRoleEnum} from "../../common/enums/deploy-role.enum";
 
 // Without a role the global RolesGuard lets requests through without a token (SEC-57): the template contains
 // env, basicAuth and customDockerfile, and importing one creates a project. Same role as createProject.
@@ -14,6 +15,9 @@ export class ProjectController {
     private projectService: ProjectService,
   ) {}
 
+  // The UI offers the template download to every role except viewer. Owner and maintainer keep it: they already read
+  // the same project data via the getProject query. The roles add to the ADMIN of the class.
+  @Roles(DeployRoleEnum.OWNER, DeployRoleEnum.MAINTAINER)
   @Get(':projectId/download-template')
   @ApiOperation({
     summary: 'Download project template',

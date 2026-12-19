@@ -16,7 +16,7 @@ import { ServerModule } from '../src/server/server.module';
  * The IDs below do not exist: a request that gets past the guard ends in the service with 404 or an error, it
  * never creates or restores a dump.
  */
-describe('REST routes require ADMIN (e2e, SEC-57)', () => {
+describe('REST routes require a role (e2e, SEC-57)', () => {
   const port = 3031;
   const unknownId = '000000000000000000000000';
   let app: NestExpressApplication;
@@ -26,6 +26,8 @@ describe('REST routes require ADMIN (e2e, SEC-57)', () => {
   const created: string[] = [];
   let userService: UserService;
   let userToken: string;
+  let viewerToken: string;
+  let maintainerToken: string;
   let adminToken: string;
 
   const routes: { method: 'GET' | 'POST'; path: string; label: string }[] = [
@@ -36,14 +38,14 @@ describe('REST routes require ADMIN (e2e, SEC-57)', () => {
   ];
 
   // signUp is disabled in deploy.party (ADMIN only), so the users are created through the service.
-  async function createUserAndSignIn(admin: boolean): Promise<string> {
+  async function createUserAndSignIn(roles: string[]): Promise<string> {
     const password = Math.random().toString(36).substring(7);
     const email = `sec57-${password}@testuser.com`;
     const user = await userService.create(UserCreateInput.map({ email, password, firstName: 'Sec57' }), { force: true });
     created.push(user.id);
     await db
       .collection('users')
-      .updateOne({ _id: new ObjectId(user.id) }, { $set: { verified: true, roles: admin ? ['admin'] : [] } });
+      .updateOne({ _id: new ObjectId(user.id) }, { $set: { verified: true, roles } });
     const signIn: any = await testHelper.graphQl({
       name: 'signIn',
       type: TestGraphQLType.MUTATION,
@@ -68,8 +70,10 @@ describe('REST routes require ADMIN (e2e, SEC-57)', () => {
     connection = await MongoClient.connect(envConfig.mongoose.uri);
     db = await connection.db();
     userService = moduleFixture.get(UserService);
-    userToken = await createUserAndSignIn(false);
-    adminToken = await createUserAndSignIn(true);
+    userToken = await createUserAndSignIn([]);
+    viewerToken = await createUserAndSignIn(['viewer']);
+    maintainerToken = await createUserAndSignIn(['maintainer']);
+    adminToken = await createUserAndSignIn(['admin']);
   });
 
   afterAll(async () => {
@@ -87,6 +91,21 @@ describe('REST routes require ADMIN (e2e, SEC-57)', () => {
 
     it(`${route.label} as signed-in user without ADMIN is rejected with 401`, async () => {
       await testHelper.rest(route.path, { method: route.method, statusCode: 401, token: userToken });
+    });
+  }
+
+  it('GET /project/:id/download-template as viewer is rejected with 401', async () => {
+    await testHelper.rest(routes[0].path, { method: 'GET', statusCode: 401, token: viewerToken });
+  });
+
+  // The UI shows the template download to owner and maintainer, so they keep it (unknown ID: 404 from the service).
+  it('GET /project/:id/download-template as maintainer passes the guard', async () => {
+    await testHelper.rest(routes[0].path, { method: 'GET', statusCode: 404, token: maintainerToken });
+  });
+
+  for (const route of routes.slice(1)) {
+    it(`${route.label} as maintainer is rejected with 401`, async () => {
+      await testHelper.rest(route.path, { method: route.method, statusCode: 401, token: maintainerToken });
     });
   }
 
