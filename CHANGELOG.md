@@ -1,3 +1,11 @@
+## [2.22.1](https://github.com/lenneTech/deploy.party/compare/v2.22.0...v2.22.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **security:** keep the template download for owner and maintainer ([7b336f9](https://github.com/lenneTech/deploy.party/commit/7b336f91779cff37a942260f8a5402d31db0b338))
+* **security:** require ADMIN on the project and backup REST routes ([dd33996](https://github.com/lenneTech/deploy.party/commit/dd339965720c78eb2016dc785430dbcaad2fe80f))
+
 # [2.22.0](https://github.com/lenneTech/deploy.party/compare/v2.21.5...v2.22.0) (2026-12-15)
 
 
