@@ -2,9 +2,12 @@ import {Controller, Get, Param, Post, Res, UploadedFile, UseInterceptors} from "
 import {ProjectService} from "./project.service";
 import {ApiOperation, ApiResponse} from "@nestjs/swagger";
 import {User} from "../user/user.model";
-import {CurrentUser, getStringIds} from "@lenne.tech/nest-server";
+import {CurrentUser, getStringIds, RoleEnum, Roles} from "@lenne.tech/nest-server";
 import {FileInterceptor} from "@nestjs/platform-express";
 
+// Without a role the global RolesGuard lets requests through without a token (SEC-57): the template contains
+// env, basicAuth and customDockerfile, and importing one creates a project. Same role as createProject.
+@Roles(RoleEnum.ADMIN)
 @Controller('project')
 export class ProjectController {
   constructor(
