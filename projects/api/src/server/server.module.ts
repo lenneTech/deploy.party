@@ -24,6 +24,7 @@ import {SystemService} from "./common/services/system.service";
 import {TerminalGateway} from "../terminal.gateway";
 import {AuthService} from "./modules/auth/auth.service";
 import {ExternController} from "./extern.controller";
+import {InventoryModule} from "./modules/inventory/inventory.module";
 
 /**
  * Server module (dynamic)
@@ -67,6 +68,7 @@ import {ExternController} from "./extern.controller";
     WebPushModule,
     BackupModule,
     ApiKeyModule,
+    InventoryModule,
   ],
 
   // Include services and scalars

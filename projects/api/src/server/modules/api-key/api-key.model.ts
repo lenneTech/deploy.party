@@ -5,6 +5,7 @@ import { Document, Schema } from 'mongoose';
 
 import { PersistenceModel } from '../../common/models/persistence.model';
 import { User } from '../user/user.model';
+import { ApiKeyScope } from './enums/api-key-scope.enum';
 
 export type ApiKeyDocument = ApiKey & Document;
 
@@ -33,21 +34,43 @@ export class ApiKey extends PersistenceModel {
 
   /**
    * Key of ApiKey
+   *
+   * Stored only for keys without scope. A scoped key is stored as hash (keyHash) and its value is returned once,
+   * when it is created.
    */
   @Restricted(RoleEnum.ADMIN)
   @Field(() => String, {
-    description: 'Key of ApiKey',
-    nullable: false,
+    description: 'Key of ApiKey (scoped keys: only in the response of createApiKey)',
+    nullable: true,
   })
   @Prop()
   key: string = undefined;
 
   /**
-   * ExpiredAt of ApiKey
+   * SHA-256 of the key (hex), for scoped keys. Never part of a response.
+   */
+  @Restricted(RoleEnum.S_NO_ONE)
+  @Prop({ index: true, sparse: true })
+  keyHash: string = undefined;
+
+  /**
+   * Scope of the key. A key with a scope works only for the operations of that scope; without a scope it works as
+   * before.
+   */
+  @Restricted(RoleEnum.ADMIN)
+  @Field(() => ApiKeyScope, {
+    description: 'Scope of ApiKey (without scope: full access to the extern REST routes)',
+    nullable: true,
+  })
+  @Prop({ type: String, enum: Object.values(ApiKeyScope) })
+  scope: ApiKeyScope = undefined;
+
+  /**
+   * ExpiredAt of ApiKey: from this point in time on the key is rejected. Required for scoped keys.
    */
   @Restricted(RoleEnum.ADMIN)
   @Field(() => Number, {
-    description: 'ExpiredAt of ApiKey',
+    description: 'ExpiredAt of ApiKey (milliseconds since epoch); the key is rejected from then on',
     nullable: true,
   })
   @Prop()
