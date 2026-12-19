@@ -5,7 +5,11 @@ import type {Response} from 'express';
 import {FileInterceptor} from "@nestjs/platform-express";
 import envConfig from "../../../config.env";
 import {execa} from "execa";
+import {RoleEnum, Roles} from "@lenne.tech/nest-server";
 
+// Without a role the global RolesGuard lets requests through without a token (SEC-57): download creates a fresh
+// database dump, upload restores one with --drop. Same role as the backup resolver.
+@Roles(RoleEnum.ADMIN)
 @Controller('backup')
 export class BackupController {
 
