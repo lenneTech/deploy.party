@@ -5,6 +5,7 @@
   "testEnvironment": "node",
   "testRegex": "tests/.*.e2e-spec.ts$",
   "testTimeout": 20000,
+  "maxWorkers": 1,
   "transform": {
     "^.+\\.(t|j)s$": "ts-jest"
   }

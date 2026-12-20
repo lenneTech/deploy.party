@@ -35,7 +35,7 @@ health check is restarted, and a new version replaces the old one only once it i
 |---|---|
 | [Installation](./1.installation.md) | Requirements, DNS, `install.sh`, the first login |
 | [Configuration](./2.configuration.md) | The `.env` file and the settings that matter |
-| [Usage](./3.usage.md) | Members, sources, projects and containers |
+| [Usage](./3.usage.md) | Members, sources, projects, containers and API keys |
 | [Updates](./4.updates.md) | `update.sh` and the steps older installations need once |
 | [Administration](./5.administration.md) | Restart Traefik and deploy.party, read logs |
 | [Running the server](./6.server/1.server-login.md) | Login, Docker Swarm, Docker commands, maintenance, files and databases |
