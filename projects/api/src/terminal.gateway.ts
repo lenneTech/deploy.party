@@ -1,3 +1,4 @@
+import { RoleEnum } from '@lenne.tech/nest-server';
 import {
   OnGatewayConnection,
   OnGatewayDisconnect,
@@ -8,37 +9,35 @@ import {
 import {Server, Socket} from 'socket.io';
 import {DockerService} from "./server/common/services/docker.service";
 import {AuthService} from "./server/modules/auth/auth.service";
-import {UserService} from "./server/modules/user/user.service";
+import {User} from "./server/modules/user/user.model";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const Docker = require('dockerode');
 
+/** IDs of deploy.party containers are MongoDB ObjectIds; the docker label deploy.party.id carries the same value. */
+const CONTAINER_ID = /^[a-f0-9]{24}$/i;
+
+/**
+ * Web terminal: a shell in a container of this deploy.party instance, for admins only.
+ *
+ * Every connection must carry a valid access token: signature and expiry are checked like on the HTTP routes, and
+ * the token must belong to a session that is still active. The check runs once per connection; startTerminal waits
+ * for its result, because socket.io delivers messages the client sent right after connecting (the app emits
+ * startTerminal immediately) while handleConnection may still be running.
+ */
 @WebSocketGateway(4800, { cors: { origin: '*' } })
 export class TerminalGateway implements OnGatewayConnection, OnGatewayDisconnect {
   @WebSocketServer() server: Server;
   private docker = new Docker();
 
-  constructor(private dockerService: DockerService, private authService: AuthService, private userService: UserService) {
+  constructor(private dockerService: DockerService, private authService: AuthService) {
   }
 
   async handleConnection(client: Socket) {
-    if (!client.handshake.headers.authorization) {
-      client.disconnect();
-      return;
-    }
-
-    const token = client.handshake.headers.authorization.replace('Bearer ', '');
-    const payload = this.authService.decodeJwt(token);
-    if (!payload) {
-      client.disconnect();
-      return;
-    }
-
-    const user = await this.userService.get(payload.id);
+    const user = await this.authorize(client);
     if (!user) {
-      client.disconnect();
+      client.disconnect(true);
       return;
     }
-
     console.debug(`Client connected: ${client.id} - ${user.id}`);
   }
 
@@ -48,10 +47,31 @@ export class TerminalGateway implements OnGatewayConnection, OnGatewayDisconnect
 
   @SubscribeMessage('startTerminal')
   async handleStartTerminal(client: Socket, payload: { containerId: string }) {
-    const { containerId } = payload;
+    const user = await this.authorize(client);
+    if (!user) {
+      client.emit('terminalError', 'Unauthorized');
+      client.disconnect(true);
+      return;
+    }
+
+    if (client.data.terminalStarted) {
+      client.emit('terminalError', 'Terminal already started');
+      return;
+    }
+
+    const containerId = payload?.containerId;
+    if (typeof containerId !== 'string' || !CONTAINER_ID.test(containerId)) {
+      client.emit('terminalError', 'Invalid container');
+      return;
+    }
 
     try {
-      const dockerId = await this.dockerService.getId(containerId);
+      const dockerId = (await this.dockerService.getId(containerId))?.trim();
+      if (!dockerId) {
+        client.emit('terminalError', 'Container not found');
+        return;
+      }
+      client.data.terminalStarted = true;
       const container = this.docker.getContainer(dockerId);
 
       const execOptions = {
@@ -68,6 +88,10 @@ export class TerminalGateway implements OnGatewayConnection, OnGatewayDisconnect
 
       client.on('terminalInput', (data: string) => {
         stream.write(data);
+      });
+
+      client.on('disconnect', () => {
+        stream.end();
       });
 
       stream.on('data', (chunk: Buffer) => {
@@ -94,7 +118,22 @@ export class TerminalGateway implements OnGatewayConnection, OnGatewayDisconnect
 
       client.emit('terminalStarted');
     } catch (error) {
+      client.data.terminalStarted = false;
       client.emit('terminalError', error.message);
     }
+  }
+
+  /**
+   * Checks the access token of the connection once and caches the promise on the socket, so handleConnection and an
+   * early startTerminal share one check. Resolves to the user only for a valid token of an admin, otherwise null.
+   */
+  private authorize(client: Socket): Promise<User | null> {
+    if (!client.data.authorization) {
+      client.data.authorization = this.authService
+        .getUserFromAccessToken(client.handshake?.headers?.authorization)
+        .then((user) => (user?.roles?.includes(RoleEnum.ADMIN) ? user : null))
+        .catch(() => null);
+    }
+    return client.data.authorization;
   }
 }
