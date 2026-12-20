@@ -1,3 +1,10 @@
+# [2.23.0](https://github.com/lenneTech/deploy.party/compare/v2.22.1...v2.23.0) (2026-12-20)
+
+
+### Features
+
+* **api-key:** scoped read-only API key for inventory tools ([#17](https://github.com/lenneTech/deploy.party/issues/17)) ([8395add](https://github.com/lenneTech/deploy.party/commit/8395addc74f32dfad6d9cd16f9d56f30caccfea3))
+
 ## [2.22.1](https://github.com/lenneTech/deploy.party/compare/v2.22.0...v2.22.1) (2026-12-19)
 
 
