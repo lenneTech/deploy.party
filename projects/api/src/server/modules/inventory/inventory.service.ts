@@ -26,6 +26,16 @@ const CONTAINER_FIELDS = [
   'customDockerCompose',
 ];
 
+/**
+ * A project as getInventory loads it: lean, with the containers populated with CONTAINER_FIELDS
+ */
+interface InventoryProjectRecord {
+  _id: unknown;
+  name?: unknown;
+  identifier?: unknown;
+  containers?: ((Container & { _id?: unknown }) | null | undefined)[];
+}
+
 function enumValue<T extends string>(values: Record<string, T>, value: unknown): T | undefined {
   return Object.values(values).includes(value as T) ? (value as T) : undefined;
 }
@@ -42,11 +52,11 @@ export class InventoryService {
   constructor(@InjectModel('Project') protected readonly projectModel: Model<ProjectDocument>) {}
 
   async getInventory(): Promise<InventoryProject[]> {
-    const projects: any[] = await this.projectModel
+    const projects = await this.projectModel
       .find({}, { name: 1, identifier: 1, containers: 1 })
       .populate({ path: 'containers', select: CONTAINER_FIELDS.join(' ') })
       .sort({ name: 1, _id: 1 })
-      .lean()
+      .lean<InventoryProjectRecord[]>()
       .exec();
 
     const inventory: InventoryProject[] = [];
@@ -63,7 +73,7 @@ export class InventoryService {
           kind: enumValue(ContainerKind, container.kind),
           type: enumValue(AllContainerTypes, container.type),
           status: enumValue(ContainerStatus, container.status),
-          images: await containerImages(container as Container),
+          images: await containerImages(container),
         });
       }
       inventory.push({

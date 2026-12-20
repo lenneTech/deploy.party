@@ -1,3 +1,4 @@
+import { BasicAuth } from '../../modules/container/basic-auth.model';
 import { Container } from '../../modules/container/container.model';
 import { ContainerKind } from '../../modules/container/enums/container-kind.enum';
 import { InventoryImageRole } from '../../modules/inventory/enums/inventory-image-role.enum';
@@ -9,7 +10,10 @@ import { composeImages, containerImages, dockerfileImages, parseImageReference }
  * labels, commands).
  */
 describe('inventory images', () => {
-  const container = (values: Partial<Container>): Container => values as Container;
+  /** A container fixture; type and basic auth as plain values, the way they are stored */
+  const container = (
+    values: Omit<Partial<Container>, 'type' | 'basicAuth'> & { type?: string; basicAuth?: Partial<BasicAuth> },
+  ): Container => values as unknown as Container;
 
   describe('parseImageReference', () => {
     it('splits name, tag and digest', () => {
@@ -132,17 +136,17 @@ describe('inventory images', () => {
     it('NODE: the build image is the base', async () => {
       expect(
         await containerImages(
-          container({ kind: ContainerKind.APPLICATION, type: 'NODE' as any, buildImage: 'node:22.24.0-alpine' }),
+          container({ kind: ContainerKind.APPLICATION, type: 'NODE', buildImage: 'node:22.24.0-alpine' }),
         ),
       ).toEqual([{ image: 'node:22.24.0-alpine', name: 'node', tag: '22.24.0-alpine', role: InventoryImageRole.BASE }]);
     });
 
     it('NODE without build image: nothing', async () => {
-      expect(await containerImages(container({ kind: ContainerKind.APPLICATION, type: 'NODE' as any }))).toEqual([]);
+      expect(await containerImages(container({ kind: ContainerKind.APPLICATION, type: 'NODE' }))).toEqual([]);
     });
 
     it('STATIC: nginx is the base', async () => {
-      expect(await containerImages(container({ kind: ContainerKind.APPLICATION, type: 'STATIC' as any }))).toEqual([
+      expect(await containerImages(container({ kind: ContainerKind.APPLICATION, type: 'STATIC' }))).toEqual([
         { image: 'nginx:alpine', name: 'nginx', tag: 'alpine', role: InventoryImageRole.BASE },
       ]);
     });
@@ -167,13 +171,11 @@ describe('inventory images', () => {
 
     it('DATABASE: the configured image', async () => {
       expect(
-        await containerImages(
-          container({ kind: ContainerKind.DATABASE, type: 'MONGO' as any, buildImage: 'mongo:7.0' }),
-        ),
+        await containerImages(container({ kind: ContainerKind.DATABASE, type: 'MONGO', buildImage: 'mongo:7.0' })),
       ).toEqual([{ image: 'mongo:7.0', name: 'mongo', tag: '7.0', role: InventoryImageRole.SERVICE }]);
       expect(
         await containerImages(
-          container({ kind: ContainerKind.DATABASE, type: 'MARIA_DB' as any, buildImage: 'mariadb:11.4' }),
+          container({ kind: ContainerKind.DATABASE, type: 'MARIA_DB', buildImage: 'mariadb:11.4' }),
         ),
       ).toEqual([{ image: 'mariadb:11.4', name: 'mariadb', tag: '11.4', role: InventoryImageRole.SERVICE }]);
     });
@@ -184,9 +186,9 @@ describe('inventory images', () => {
           await containerImages(
             container({
               kind: ContainerKind.SERVICE,
-              type: type as any,
+              type,
               buildImage,
-              basicAuth: { username: 'admin', pw: 'do-not-leak' } as any,
+              basicAuth: { username: 'admin', pw: 'do-not-leak' },
               env: 'KEY=do-not-leak',
             }),
           )
@@ -213,9 +215,7 @@ describe('inventory images', () => {
 
     it('unknown types: nothing', async () => {
       expect(
-        await containerImages(
-          container({ kind: ContainerKind.DATABASE, type: 'POSTGRES' as any, buildImage: 'postgres:17' }),
-        ),
+        await containerImages(container({ kind: ContainerKind.DATABASE, type: 'POSTGRES', buildImage: 'postgres:17' })),
       ).toEqual([]);
       expect(await containerImages(container({}))).toEqual([]);
     });

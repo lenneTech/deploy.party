@@ -19,6 +19,7 @@ import { Db, MongoClient, ObjectId } from 'mongodb';
 import * as request from 'supertest';
 import envConfig from '../src/config.env';
 import { UserCreateInput } from '../src/server/modules/user/inputs/user-create.input';
+import { InventoryProject } from '../src/server/modules/inventory/outputs/inventory-project.output';
 import { UserService } from '../src/server/modules/user/user.service';
 import { ServerModule } from '../src/server/server.module';
 
@@ -29,6 +30,27 @@ import { ServerModule } from '../src/server/server.module';
  * once. With it exactly one operation works, the `inventory` query, which returns projects, containers and the images
  * they run, but no configuration values. Every other GraphQL field and every REST route rejects the key.
  */
+/** The fields the tests read from a GraphQL response; every other field stays unknown */
+interface GqlData {
+  createApiKey?: { id: string; key: string | null; scope: string | null; expiredAt: number | null };
+  findApiKeys?: { id: string; name: string; key: string | null; scope: string | null }[];
+  inventory?: InventoryProject[];
+  [field: string]: unknown;
+}
+
+/** A GraphQL error; the status code sits in a different place depending on where the error was thrown */
+interface GqlError {
+  message: string;
+  path?: (string | number)[];
+  statusCode?: number;
+  extensions?: { code?: string; originalError?: { statusCode?: number }; response?: { statusCode?: number } };
+}
+
+interface GqlResponse {
+  data?: GqlData;
+  errors?: GqlError[];
+}
+
 describe('Inventory API key (e2e)', () => {
   const unknownId = '000000000000000000000000';
   const day = 24 * 60 * 60 * 1000;
@@ -66,7 +88,7 @@ describe('Inventory API key (e2e)', () => {
     await db
       .collection('users')
       .updateOne({ _id: new ObjectId(user.id) }, { $set: { verified: true, roles: admin ? ['admin'] : [] } });
-    const signIn: any = await testHelper.graphQl({
+    const signIn: { token: string } = await testHelper.graphQl({
       name: 'signIn',
       type: TestGraphQLType.MUTATION,
       arguments: { input: { email, password } },
@@ -76,7 +98,7 @@ describe('Inventory API key (e2e)', () => {
   }
 
   /** GraphQL request with free headers (TestHelper only knows Bearer tokens) */
-  async function gql(query: string, headers: Record<string, string> = {}): Promise<{ data?: any; errors?: any[] }> {
+  async function gql(query: string, headers: Record<string, string> = {}): Promise<GqlResponse> {
     const res = await request(app.getHttpServer()).post('/graphql').set(headers).send({ query });
     return res.body;
   }
@@ -92,17 +114,17 @@ describe('Inventory API key (e2e)', () => {
   }
 
   /** The operation was valid and refused by the server (not by schema validation) */
-  function expectRefused(res: { data?: any; errors?: any[] }, field: string) {
+  function expectRefused(res: GqlResponse, field: string) {
     expect(res.errors?.length).toBeGreaterThan(0);
     expect(res.errors[0].extensions?.code).not.toBe('GRAPHQL_VALIDATION_FAILED');
     expect(res.data?.[field] ?? null).toBeNull();
   }
 
-  function statusOf(error: any): number | undefined {
+  function statusOf(error: GqlError): number | undefined {
     return error?.extensions?.originalError?.statusCode ?? error?.extensions?.response?.statusCode ?? error?.statusCode;
   }
 
-  function expectRejected(res: { data?: any; errors?: any[] }, field: string) {
+  function expectRejected(res: GqlResponse, field: string) {
     expect(res.errors?.length).toBeGreaterThan(0);
     expect(res.data?.[field] ?? null).toBeNull();
     expect([401, 403]).toContain(statusOf(res.errors[0]));
@@ -406,7 +428,7 @@ describe('Inventory API key (e2e)', () => {
       return undefined;
     }
 
-    function operationFor(kind: 'query' | 'mutation', field: GraphQLField<any, any>): string | undefined {
+    function operationFor(kind: 'query' | 'mutation', field: GraphQLField<unknown, unknown>): string | undefined {
       const args: string[] = [];
       for (const arg of field.args) {
         if (!isNonNullType(arg.type)) {
