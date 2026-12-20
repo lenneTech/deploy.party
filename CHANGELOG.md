@@ -1,3 +1,11 @@
+## [2.23.1](https://github.com/lenneTech/deploy.party/compare/v2.23.0...v2.23.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **security:** end the session on logout ([77e3510](https://github.com/lenneTech/deploy.party/commit/77e3510353dd627e0d218f121286634d8b508e14))
+* **security:** verify the terminal token and require ADMIN ([096d395](https://github.com/lenneTech/deploy.party/commit/096d395f9a8c226059e205f7c59053fd0739cdf7))
+
 # [2.23.0](https://github.com/lenneTech/deploy.party/compare/v2.22.1...v2.23.0) (2026-12-20)
 
 
