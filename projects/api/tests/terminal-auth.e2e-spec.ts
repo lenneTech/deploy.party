@@ -144,6 +144,20 @@ describe('Terminal gateway requires a valid admin token (e2e, SEC-64)', () => {
     await expectRejected(`Bearer ${viewerToken}`);
   });
 
+  // validateUser binds the token to its session: after sign-out (the app calls logout) the token must stop working,
+  // even though its signature and expiry are still valid. A fresh admin keeps the shared adminToken alive.
+  it('rejects the token of a signed-out session', async () => {
+    const token = await createUserAndSignIn(['admin']);
+    const before = socket(`Bearer ${token}`);
+    await gateway.handleConnection(before);
+    expect(before.disconnect).not.toHaveBeenCalled();
+
+    const loggedOut = await testHelper.graphQl({ name: 'logout', type: TestGraphQLType.MUTATION }, { token });
+    expect(loggedOut).toBe(true);
+
+    await expectRejected(`Bearer ${token}`);
+  });
+
   it('lets an admin through and refuses an invalid container ID before docker', async () => {
     const client = socket(`Bearer ${adminToken}`);
     await gateway.handleConnection(client);
