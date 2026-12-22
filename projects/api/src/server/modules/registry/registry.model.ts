@@ -3,6 +3,7 @@ import {Field, ObjectType} from '@nestjs/graphql';
 import {Prop, Schema as MongooseSchema, SchemaFactory} from '@nestjs/mongoose';
 import {Document} from 'mongoose';
 import {PersistenceModel} from '../../common/models/persistence.model';
+import { adminField } from '../../common/helpers/secret-fields.helper';
 
 export type RegistryDocument = Registry & Document;
 
@@ -34,6 +35,7 @@ export class Registry extends PersistenceModel {
   @Restricted(RoleEnum.S_EVERYONE)
   @Field(() => String, {
     description: 'username of Registry',
+    middleware: [adminField],
     nullable: true,
   })
   @Prop()
@@ -45,6 +47,7 @@ export class Registry extends PersistenceModel {
   @Restricted(RoleEnum.S_EVERYONE)
   @Field(() => String, {
     description: 'pw of Registry',
+    middleware: [adminField],
     nullable: true,
   })
   @Prop()

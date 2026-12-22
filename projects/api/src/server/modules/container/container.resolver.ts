@@ -12,6 +12,7 @@ import {ContainerStats} from './outputs/container-stats.output';
 import {FindAndCountContainersResult} from './outputs/find-and-count-containers-result.output';
 import {EventsOutput} from "./outputs/events.output";
 import {ContainerHealthStatus} from "./enums/container-health-status.enum";
+import { assertFilterAllowed, HIDDEN_CONTAINER_FIELDS } from '../../common/helpers/secret-fields.helper';
 
 /**
  * Resolver to process with Container data
@@ -36,7 +37,12 @@ export class ContainerResolver {
    */
   @Roles(RoleEnum.S_USER)
   @Query(() => FindAndCountContainersResult, { description: 'Find Containers (via filter)' })
-  async findAndCountContainers(@Info() info: GraphQLResolveInfo, @Args() args?: FilterArgs) {
+  async findAndCountContainers(
+    @Info() info: GraphQLResolveInfo,
+    @GraphQLUser() user: User,
+    @Args() args?: FilterArgs,
+  ) {
+    assertFilterAllowed(args, user, HIDDEN_CONTAINER_FIELDS);
     return await this.containerService.findAndCount(args, {
       fieldSelection: { info, select: 'findAndCountContainers.items' },
       inputType: FilterArgs,
@@ -49,6 +55,7 @@ export class ContainerResolver {
   @Roles(RoleEnum.S_USER)
   @Query(() => [Container], { description: 'Find Containers (via filter)' })
   async findContainers(@Info() info: GraphQLResolveInfo, @GraphQLUser() user: User, @Args() args?: FilterArgs) {
+    assertFilterAllowed(args, user, HIDDEN_CONTAINER_FIELDS);
     return await this.containerService.find(args, {
       currentUser: user,
       fieldSelection: { info, select: 'findContainers' },

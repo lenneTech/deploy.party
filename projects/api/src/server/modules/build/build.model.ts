@@ -5,6 +5,7 @@ import {Document, Schema} from 'mongoose';
 import {PersistenceModel} from '../../common/models/persistence.model';
 import {Container} from '../container/container.model';
 import {BuildStatus} from './enums/build-status.enum';
+import { containerConfigField } from '../../common/helpers/secret-fields.helper';
 
 export type BuildDocument = Build & Document;
 
@@ -36,6 +37,7 @@ export class Build extends PersistenceModel {
   @Restricted(RoleEnum.S_EVERYONE)
   @Field(() => [String], {
     description: 'log of Build',
+    middleware: [containerConfigField],
     nullable: true,
   })
   @Prop({ default: [] })

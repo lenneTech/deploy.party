@@ -17,6 +17,7 @@ import {Source} from "../source/source.model";
 import {DeploymentType} from "./enums/deployment-type.enum";
 import {TagMatchType} from "./enums/tag-match-type.enum";
 import {ContainerVolume} from "./container-volume.model";
+import { containerConfigField } from '../../common/helpers/secret-fields.helper';
 
 export type ContainerDocument = Container & Document;
 
@@ -70,6 +71,7 @@ export class Container extends PersistenceModel {
   @Restricted(RoleEnum.S_EVERYONE)
   @Field(() => String, {
     description: 'content of env',
+    middleware: [containerConfigField],
     nullable: true,
   })
   @Prop()
@@ -213,6 +215,7 @@ export class Container extends PersistenceModel {
   @Restricted(RoleEnum.S_EVERYONE)
   @Field(() => String, {
     description: 'customImageCommands of Container',
+    middleware: [containerConfigField],
     nullable: true,
   })
   @Prop()
@@ -221,6 +224,7 @@ export class Container extends PersistenceModel {
   @Restricted(RoleEnum.S_EVERYONE)
   @Field(() => String, {
     description: 'customDockerfile of Container',
+    middleware: [containerConfigField],
     nullable: true,
   })
   @Prop()
@@ -229,6 +233,7 @@ export class Container extends PersistenceModel {
   @Restricted(RoleEnum.S_EVERYONE)
   @Field(() => String, {
     description: 'customDockerCompose of Container',
+    middleware: [containerConfigField],
     nullable: true,
   })
   @Prop()
@@ -317,6 +322,7 @@ export class Container extends PersistenceModel {
   @Restricted(RoleEnum.S_EVERYONE)
   @Field(() => BasicAuth, {
     description: 'basicAuth of Container',
+    middleware: [containerConfigField],
     nullable: true,
   })
   @Prop()
