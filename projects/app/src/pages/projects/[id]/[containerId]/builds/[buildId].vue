@@ -16,6 +16,7 @@ definePageMeta({
 // ============================================================================
 
 const route = useRoute();
+const configHidden = useConfigHidden();
 const buildId = ref<string>(route.params.buildId ? (route.params.buildId as string) : '');
 
 // Metadata query (without heavy log array)
@@ -71,5 +72,8 @@ watch(
 </script>
 
 <template>
-  <Log class="w-full" :log="log" :running="isRunning" max-height="100%" />
+  <p v-if="configHidden" class="p-5 text-sm text-foreground">
+    Your role does not show build logs, they can contain credentials.
+  </p>
+  <Log v-else class="w-full" :log="log" :running="isRunning" max-height="100%" />
 </template>

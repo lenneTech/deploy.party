@@ -9,6 +9,7 @@ import {BuildInput} from './inputs/build.input';
 import {FindAndCountBuildsResult} from './outputs/find-and-count-builds-result.output';
 import {Build} from './build.model';
 import {BuildService} from './build.service';
+import { assertFilterAllowed, HIDDEN_BUILD_FIELDS } from '../../common/helpers/secret-fields.helper';
 
 /**
  * Resolver to process with Build data
@@ -51,6 +52,7 @@ export class BuildResolver {
      @GraphQLUser() user: User,
      @Args() args?: FilterArgs
    ) {
+     assertFilterAllowed(args, user, HIDDEN_BUILD_FIELDS);
      return await this.buildService.find(args, {
        currentUser: user,
        fieldSelection: { info, select: 'findBuilds' },
@@ -95,7 +97,8 @@ export class BuildResolver {
   /**
    * Create new Build
    */
-  @Roles(RoleEnum.S_USER)
+  // ADMIN like deployContainer: a build is deployed as soon as it is finished
+  @Roles(RoleEnum.ADMIN)
   @Mutation(() => Build, { description: 'Create a new Build' })
   async createBuild(
     @Info() info: GraphQLResolveInfo,

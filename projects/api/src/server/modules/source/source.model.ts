@@ -5,6 +5,7 @@ import {Document, Schema} from 'mongoose';
 import { PersistenceModel } from '../../common/models/persistence.model';
 import { SourceType } from './enums/source-type.enum';
 import {Team} from "../team/team.model";
+import { adminField } from '../../common/helpers/secret-fields.helper';
 
 export type SourceDocument = Source & Document;
 
@@ -53,6 +54,7 @@ export class Source extends PersistenceModel {
   @Restricted(RoleEnum.S_EVERYONE)
   @Field(() => String, {
     description: 'token of Source (empty for SSH sources)',
+    middleware: [adminField],
     nullable: true,
   })
   @Prop()
@@ -64,6 +66,7 @@ export class Source extends PersistenceModel {
    */
   @Field(() => String, {
     description: 'Secret that GitLab sends as X-Gitlab-Token with the webhooks of this source',
+    middleware: [adminField],
     nullable: true,
   })
   @Prop()
