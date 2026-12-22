@@ -7,4 +7,7 @@ export class S3BackupListOutput {
 
   @Field({ description: 'Key of Backup' })
   key: string;
+
+  @Field(() => Boolean, { description: 'Encrypted with the encryption key of the backup, not restorable from here' })
+  encrypted: boolean;
 }

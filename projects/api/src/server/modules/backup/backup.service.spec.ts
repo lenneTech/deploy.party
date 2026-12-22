@@ -34,6 +34,7 @@ jest.mock('../../../config.env', () => ({
 }));
 jest.mock('./backup.model', () => ({ Backup: class {} }));
 jest.mock('../project/project.service', () => ({ ProjectService: class {} }));
+jest.mock('../container/container.model', () => ({ Container: class {} }));
 jest.mock('../container/container.service', () => ({ ContainerService: class {} }));
 jest.mock('../../common/services/docker.service', () => ({ DockerService: class {} }));
 
@@ -65,6 +66,16 @@ if [ "$3" = "-r" ]; then exec /bin/cp -R "$1" "$2"; fi
 exec /bin/cp "$@"
 `,
 };
+
+// `age -r <recipient> -o <out> <in>`: marks the content, so a test can tell encrypted from unencrypted archives.
+const AGE_STUB = `#!/bin/sh
+[ "$1 $3" = "-r -o" ] || exit 2
+if [ -n "$DP_TEST_AGE_FAIL" ]; then echo partial > "$4"; echo "age: error"; exit 1; fi
+{ echo "ENCRYPTED for $2"; /bin/cat "$5"; } > "$4"
+`;
+
+// Public key of a throwaway `age-keygen -pq` pair, the private key was never kept.
+const RECIPIENT = readFileSync(join(__dirname, '../../../../tests/fixtures/age-recipient.txt'), 'utf8').trim();
 
 describe('BackupService: /tmp of the backed-up container after a backup (DEV-4397)', () => {
   let work: string;
@@ -100,10 +111,13 @@ describe('BackupService: /tmp of the backed-up container after a backup (DEV-439
     return readdirSync('/tmp').filter((name) => name.startsWith(containerId));
   }
 
-  function service(container: Record<string, unknown>): BackupService {
+  function service(container: Record<string, unknown>, stored?: Record<string, unknown>): BackupService {
     return new BackupService(
       {} as any,
-      { updateOne: () => ({ exec: async () => undefined }) } as any,
+      {
+        findById: () => ({ lean: () => ({ exec: async () => stored }) }),
+        updateOne: () => ({ exec: async () => undefined }),
+      } as any,
       {} as any,
       {} as any,
       { getId: async () => 'docker-id' } as any,
@@ -116,17 +130,26 @@ describe('BackupService: /tmp of the backed-up container after a backup (DEV-439
   function dockerExecScript(): string {
     const calls = (spawn as unknown as jest.Mock).mock.calls;
     expect(calls).toHaveLength(1);
-    const [command, args] = calls[0];
+    const [command, args, options] = calls[0];
     expect(command).toBe('docker');
-    expect(args.slice(0, 4)).toEqual(['exec', 'docker-id', 'sh', '-c']);
-    return args[4];
+    const flags = args.slice(0, args.indexOf('docker-id'));
+    expect(flags[0]).toBe('exec');
+    // The S3 credentials reach only this process: by name in the arguments, by value in the environment of the client.
+    expect(flags.join(' ')).toContain('-e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_DEFAULT_REGION');
+    expect(options.env).toMatchObject({ AWS_ACCESS_KEY_ID: 'S3KEYID', AWS_SECRET_ACCESS_KEY: 'S3SECRET' });
+    expect(args.join(' ')).not.toMatch(/S3KEYID|S3SECRET|aws configure/);
+    expect(args.slice(flags.length, -1)).toEqual(['docker-id', 'sh', '-c']);
+    return args.at(-1);
   }
 
-  function runInContainer(script: string, options: { s3Fails?: boolean } = {}) {
+  function runInContainer(script: string, options: { ageFails?: boolean; s3Fails?: boolean } = {}) {
     return spawnSync('sh', ['-c', script], {
       encoding: 'utf8',
+      // Stand-in for the age binary, which the service passes over stdin.
+      input: AGE_STUB,
       env: {
         ...process.env,
+        DP_TEST_AGE_FAIL: options.ageFails ? '1' : '',
         PATH: `${stubDir}:${process.env.PATH}`,
         DP_TEST_S3_DIR: s3Dir,
         DP_TEST_S3_FAIL: options.s3Fails ? '1' : '',
@@ -149,8 +172,8 @@ describe('BackupService: /tmp of the backed-up container after a backup (DEV-439
 
   const s3Backup = {
     id: 'backup-id',
-    key: 'key',
-    secret: 'secret',
+    key: 'S3KEYID',
+    secret: 'S3SECRET',
     region: 'eu-central-1',
     bucket: 'bucket',
     host: 'https://s3.example.test',
@@ -175,6 +198,16 @@ describe('BackupService: /tmp of the backed-up container after a backup (DEV-439
         `s3 cp /tmp/${archive} s3://bucket/live-MARIA_DB/${archive} --region eu-central-1 --endpoint-url https://s3.example.test`,
       );
       expect(leftovers()).toEqual([]);
+    });
+
+    it('prints no credentials into the backup log when the container has no .env file', async () => {
+      rmSync(join(work, 'projects', containerId, '.env'));
+      process.env.DP_TEST_SECRET = 'must-not-be-logged';
+      const result = await run();
+      delete process.env.DP_TEST_SECRET;
+
+      expect(result.status).toBe(0);
+      expect(result.stdout + result.stderr).not.toContain('must-not-be-logged');
     });
 
     it('keeps only the archive of the dump when the upload fails, and the backup still fails', async () => {
@@ -215,7 +248,7 @@ describe('BackupService: /tmp of the backed-up container after a backup (DEV-439
       writeFileSync(join(source, 'user_upload', 'image.jpg'), 'jpg');
     });
 
-    // Legacy backups without a type on a non-database container take the volume path, as on the DWFB hosts.
+    // Legacy backups without a type on a non-database container take the volume path.
     const run = async (options?: { s3Fails?: boolean }) => {
       await service({ kind: 'CUSTOM', type: 'CUSTOM' }).backup({ ...s3Backup, path: source } as any);
       return runInContainer(dockerExecScript(), options);
@@ -241,6 +274,107 @@ describe('BackupService: /tmp of the backed-up container after a backup (DEV-439
       expect(result.status).not.toBe(0);
       expect(result.stdout).toContain('S3 upload failed');
       expect(expectOnlyTheArchiveKept(result.stdout).some((entry) => entry.endsWith('/user_upload/image.jpg'))).toBe(true);
+    });
+  });
+
+  describe('encryption (SEC-28)', () => {
+    const encrypted = { ...s3Backup, type: 'DATABASE', ageRecipient: RECIPIENT };
+
+    beforeEach(() => {
+      process.env.AGE_BINARY = join(work, 'age');
+      writeFileSync(process.env.AGE_BINARY, AGE_STUB);
+    });
+
+    afterEach(() => {
+      delete process.env.AGE_BINARY;
+    });
+
+    const run = async (backup: Record<string, unknown>, options?: { ageFails?: boolean; s3Fails?: boolean }) => {
+      await service({ kind: 'DATABASE', type: 'MARIA_DB' }).backup(backup as any);
+      return runInContainer(dockerExecScript(), options);
+    };
+
+    it('uploads both archives until the unencrypted copy is switched off', async () => {
+      const result = await run(encrypted);
+
+      expect(result.status).toBe(0);
+      const files = readdirSync(s3Dir).sort();
+      expect(files.map((name) => name.replace(/^.*?\./, ''))).toEqual(['tar.gz', 'tar.gz.age']);
+      expect(archiveEntries(join(s3Dir, files[0]))).toHaveLength(1);
+      expect(readFileSync(join(s3Dir, files[1]), 'latin1')).toMatch(`ENCRYPTED for ${RECIPIENT}`);
+      expect(leftovers()).toEqual([]);
+    });
+
+    it('uploads only the encrypted archive once the unencrypted copy is off', async () => {
+      const result = await run({ ...encrypted, encryptedOnly: true });
+
+      expect(result.status).toBe(0);
+      expect(readdirSync(s3Dir)).toEqual([expect.stringMatching(/\.tar\.gz\.age$/)]);
+      expect(leftovers()).toEqual([]);
+    });
+
+    it('never uploads the unencrypted archive when the encryption fails, keeps it in the container and fails', async () => {
+      const result = await run({ ...encrypted, encryptedOnly: true }, { ageFails: true });
+
+      expect(result.status).not.toBe(0);
+      expect(result.stdout).toContain('Encryption failed');
+      expect(readdirSync(s3Dir)).toEqual([]);
+      expectOnlyTheArchiveKept(result.stdout);
+    });
+
+    it('keeps only the encrypted archive when its upload fails', async () => {
+      const result = await run({ ...encrypted, encryptedOnly: true }, { s3Fails: true });
+
+      expect(result.status).not.toBe(0);
+      expect(leftovers()).toEqual([expect.stringMatching(/\.tar\.gz\.age$/)]);
+      expect(result.stdout).toContain(`Backup not in S3, archive kept: /tmp/${leftovers()[0]}`);
+    });
+
+    it('a service backup fails when its upload fails and cleans up otherwise', async () => {
+      writeFileSync(join(stubDir, 'pg_dump'), '#!/bin/sh\necho "-- dump"\n', { mode: 0o755 });
+      writeFileSync(join(stubDir, 'pg_isready'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const directus = service({ kind: 'SERVICE', type: 'DIRECTUS' });
+      directus.backupServiceDatabase(
+        { ...encrypted, encryptedOnly: true } as any,
+        'docker-id',
+        `${containerId}-db`,
+        'postgresql',
+        'live-DIRECTUS',
+      );
+      const script = dockerExecScript();
+
+      expect(runInContainer(script).status).toBe(0);
+      expect(readdirSync(s3Dir)).toEqual([`${containerId}-db.tar.gz.age`]);
+      expect(leftovers()).toEqual([]);
+
+      expect(runInContainer(script, { s3Fails: true }).status).not.toBe(0);
+      expect(leftovers()).toEqual([`${containerId}-db.tar.gz.age`]);
+    });
+
+    it.each([
+      ['a mistyped key', RECIPIENT.slice(0, -1) + (RECIPIENT.endsWith('q') ? 'p' : 'q')],
+      ['a classic X25519 key', 'age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p'],
+      ['shell syntax', `${RECIPIENT}; id`],
+    ])('refuses %s', async (_name, ageRecipient) => {
+      await expect(service({}).update('id', { ageRecipient } as any)).rejects.toThrow('Invalid encryption key');
+      await expect(run({ ...encrypted, ageRecipient })).rejects.toThrow('Invalid encryption key');
+      expect(spawn).not.toHaveBeenCalled();
+    });
+
+    it('never falls back to an unencrypted upload when "encrypted only" is on without a key', async () => {
+      await expect(run({ ...encrypted, ageRecipient: '', encryptedOnly: true })).rejects.toThrow('No encryption key');
+      expect(spawn).not.toHaveBeenCalled();
+
+      const stored = { ageRecipient: RECIPIENT, encryptedOnly: true };
+      await expect(service({}, stored).update('id', { ageRecipient: '' } as any)).rejects.toThrow('No encryption key');
+      await expect(service({}, {}).update('id', { encryptedOnly: true } as any)).rejects.toThrow('No encryption key');
+    });
+
+    it('refuses to restore an encrypted archive before it touches the container', async () => {
+      const key = 'live-MARIA_DB/x.tar.gz.age';
+      await expect(service({}).restore('id', key)).rejects.toThrow('This backup is encrypted');
+      await expect(service({}).restoreVolume('id', key)).rejects.toThrow('This backup is encrypted');
+      expect(spawn).not.toHaveBeenCalled();
     });
   });
 });

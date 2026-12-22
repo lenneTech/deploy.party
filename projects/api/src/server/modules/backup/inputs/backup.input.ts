@@ -135,4 +135,20 @@ export class BackupInput extends CoreInput {
   })
   @IsOptional()
   type?: BackupType = undefined;
+
+  @Restricted(RoleEnum.S_EVERYONE)
+  @Field(() => String, {
+    description: 'Public key (age-keygen -pq) the backups are encrypted with before the upload, empty for no encryption',
+    nullable: true,
+  })
+  @IsOptional()
+  ageRecipient?: string = undefined;
+
+  @Restricted(RoleEnum.S_EVERYONE)
+  @Field(() => Boolean, {
+    description: 'Upload only the encrypted archive. Off: the unencrypted one is uploaded as well',
+    nullable: true,
+  })
+  @IsOptional()
+  encryptedOnly?: boolean = undefined;
 }
