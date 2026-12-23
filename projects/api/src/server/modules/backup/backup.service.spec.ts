@@ -39,6 +39,7 @@ jest.mock('../container/container.service', () => ({ ContainerService: class {} 
 jest.mock('../../common/services/docker.service', () => ({ DockerService: class {} }));
 
 import { spawn, spawnSync } from 'child_process';
+import { execa } from 'execa';
 import { BackupService } from './backup.service';
 
 const STUBS: Record<string, string> = {
@@ -390,5 +391,131 @@ describe('BackupService: /tmp of the backed-up container after a backup (DEV-439
       await expect(service({}).restoreVolume('id', key)).rejects.toThrow('This backup is encrypted');
       expect(spawn).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('BackupService: restore of a service backup (SEC-141)', () => {
+  const id = '691d9888f2e3d6abb0798fb3';
+  const databaseKey = `live-DIRECTUS/database-${id}-2026-12-23T03-00-00-000Z.tar.gz`;
+  const filesKey = `live-DIRECTUS/directus-${id}-2026-12-23T03-00-00-000Z.tar.gz`;
+  const execaMock = execa as unknown as jest.Mock;
+  let log: string[];
+  let statuses: string[];
+
+  /** The step a docker command belongs to, `undefined` for commands that only read. */
+  function stepOf(args: string[]): string | undefined {
+    if (args[0] === 'cp') {
+      return `cp to ${args[2].split(':')[0]}`;
+    }
+    if (args[0] === 'exec') {
+      const script = args.at(-1);
+      const marks: [string, string][] = [['RENAME', 'swap'], ['createdb', 'load'], ['.before-restore-', 'files']];
+      return `${marks.find(([mark]) => script.includes(mark))?.[1] ?? 'discard'} in ${args[3]}`;
+    }
+    return args[1] === 'scale' ? args.at(-1) : undefined;
+  }
+
+  /** Runs a restore in which the step `fails` fails, and returns the steps in order. */
+  async function restore(key: string, fails?: string, download = jest.fn(), logFailsAt?: string): Promise<string[]> {
+    log = [];
+    statuses = [];
+    const steps: string[] = [];
+    execaMock.mockReset().mockImplementation(async (_command: string, args: string[]) => {
+      const step = stepOf(args);
+      if (!step) {
+        return { stdout: '1' };
+      }
+      steps.push(step);
+      if (step === fails && args[0] !== 'exec') {
+        throw new Error('docker failed');
+      }
+      return { all: `output of ${step}`, exitCode: step === fails ? 1 : 0 };
+    });
+    const service = new BackupService(
+      {} as any,
+      {
+        updateOne: (_query: unknown, update: any) => ({
+          exec: async () => {
+            const lines = update.$push?.restoreLog.$each ?? [];
+            if (logFailsAt && lines[0]?.includes(logFailsAt)) {
+              throw new Error('MongoDB not reachable');
+            }
+            log.push(...lines);
+          },
+        }),
+      } as any,
+      {} as any,
+      {} as any,
+      {
+        getServiceContainers: async () => [
+          { ID: 'db-id', Names: `${id}_database.1.x` },
+          { ID: 'app-id', Names: `${id}_directus.1.y` },
+        ],
+      } as any,
+      {} as any,
+      {
+        getForce: async () => ({ id, type: 'DIRECTUS' }),
+        updateForce: async (_id: string, update: any) => statuses.push(update.status),
+      } as any,
+    );
+    (service as any).downloadArchive = download;
+    await service.restoreService(id, key, { id: 'backup-id' } as any);
+    expect(statuses).toEqual(['DEPLOYED']);
+    return steps;
+  }
+
+  it('loads the dump first and stops the service only for the swap', async () => {
+    expect(await restore(databaseKey)).toEqual([
+      'cp to db-id',
+      'load in db-id',
+      `${id}_directus=0`,
+      `${id}_cache=0`,
+      'swap in db-id',
+      `${id}_cache=1`,
+      `${id}_directus=1`,
+    ]);
+    expect(log).toContain('[database] output of swap in db-id');
+    expect(log.at(-1)).toBe('Restore of database finished');
+  });
+
+  it('restores only the files from an archive of the files', async () => {
+    expect(await restore(filesKey)).toEqual(['cp to app-id', 'files in app-id']);
+    expect(log.at(-1)).toBe('Restore of directus finished');
+  });
+
+  it('touches no container when the archive fits no target or cannot be downloaded', async () => {
+    expect(await restore('live-DIRECTUS/other.tar.gz')).toEqual([]);
+    expect(log.at(-1)).toContain('ERROR: Restore failed');
+
+    expect(await restore(databaseKey, undefined, jest.fn().mockRejectedValue(new Error('NoSuchKey')))).toEqual([]);
+    expect(log.at(-1)).toContain('NoSuchKey');
+  });
+
+  it('keeps the service running when the dump cannot be loaded', async () => {
+    expect(await restore(databaseKey, 'load in db-id')).toEqual(['cp to db-id', 'load in db-id']);
+    expect(log.at(-1)).toContain('ERROR: Restore failed');
+  });
+
+  it('starts the service again when the swap fails', async () => {
+    const steps = await restore(databaseKey, 'swap in db-id');
+    expect(steps.slice(-3)).toEqual(['swap in db-id', `${id}_cache=1`, `${id}_directus=1`]);
+    expect(log.at(-1)).toContain('ERROR: Restore failed');
+  });
+
+  it('discards the loaded database when the service cannot be stopped', async () => {
+    const steps = await restore(databaseKey, `${id}_cache=0`);
+    expect(steps.slice(-3)).toEqual(['discard in db-id', `${id}_cache=1`, `${id}_directus=1`]);
+    expect(log.at(-1)).toContain('ERROR: Restore failed');
+  });
+
+  it('starts the other services and reports it when one does not come back', async () => {
+    const steps = await restore(databaseKey, `${id}_cache=1`);
+    expect(steps.at(-1)).toBe(`${id}_directus=1`);
+    expect(log.at(-1)).toContain(`Not running again after the restore: ${id}_cache`);
+  });
+
+  it('starts the service again when the log cannot be written', async () => {
+    const steps = await restore(databaseKey, undefined, undefined, '[database]');
+    expect(steps.slice(-3)).toEqual(['swap in db-id', `${id}_cache=1`, `${id}_directus=1`]);
   });
 });

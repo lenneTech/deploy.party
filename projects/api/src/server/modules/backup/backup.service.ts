@@ -8,7 +8,7 @@ import {BackupCreateInput} from './inputs/backup-create.input';
 import {BackupInput} from './inputs/backup.input';
 import {SchedulerRegistry} from "@nestjs/schedule";
 import {CronJob} from "cron";
-import {DeleteObjectCommand, paginateListObjectsV2, S3Client} from "@aws-sdk/client-s3";
+import {DeleteObjectCommand, GetObjectCommand, paginateListObjectsV2, S3Client} from "@aws-sdk/client-s3";
 import {ProjectService} from "../project/project.service";
 import {DockerService} from "../../common/services/docker.service";
 import {Container} from "../container/container.model";
@@ -21,8 +21,14 @@ import {ContainerKind} from "../container/enums/container-kind.enum";
 import axios from "axios";
 import {BackupStatus} from "./enum/backup-status.enum";
 import {BackupType} from "./enum/backup-type.enum";
-import {SERVICE_BACKUP_CONFIGS, SupportedBackupServices} from "./types/service-backup-config.interface";
+import {BackupTarget, SERVICE_BACKUP_CONFIGS, SupportedBackupServices} from "./types/service-backup-config.interface";
 import {BackupTmpFiles, withTmpCleanup} from "../../common/helpers/backup-tmp-cleanup.helper";
+import {postgresDiscardScript, postgresLoadScript, postgresSwapScript, restoreTargetOf, volumeRestoreScript} from "../../common/helpers/service-restore.helper";
+import {createWriteStream} from "fs";
+import {mkdtemp, rm} from "fs/promises";
+import {tmpdir} from "os";
+import {join} from "path";
+import {pipeline} from "stream/promises";
 import {dockerExecS3, ENCRYPTION_KEY_MISSING, encryptionTmpFiles, isEncryptedKey, parseAgeRecipient, uploadCommands} from "../../common/helpers/backup-encryption.helper";
 
 /**
@@ -973,233 +979,142 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     return true;
   }
 
+  /**
+   * Restores one archive of a service backup.
+   *
+   * A service backup has one archive per target (database, files). The name of the archive decides which target is
+   * restored, the others stay as they are. Success is reported only when every step succeeded.
+   */
   async restoreService(containerId: string, key: string, backup: Backup, additionalInfos?: {callbackUrl?: string}) {
     console.debug(`Service restore for ${containerId} started at ${new Date().toISOString()}`);
     const startTime = new Date().getTime();
-    const container = await this.containerService.getForce(containerId);
-    
-    if (!container) {
-      console.error(`Container ${containerId} not found`);
-      return;
-    }
-
-    const project = await this.projectService.getProjectByContainer(container);
-    const serviceName = container.type;
-
-    // Get service configuration
-    const serviceConfig = serviceName in SERVICE_BACKUP_CONFIGS 
-      ? SERVICE_BACKUP_CONFIGS[serviceName as unknown as SupportedBackupServices]
-      : null;
-    if (!serviceConfig) {
-      console.error(`No restore configuration found for service type: ${container.type}`);
-      await this.containerService.updateForce(containerId, {status: ContainerStatus.DEPLOYED});
-      return;
-    }
-
-    // Clear restore logs
-    await this.mainDbModel.updateOne({_id: getStringIds(backup.id)}, {
-      $set: {
-        restoreLog: [],
-      }
-    }).exec();
-
-    const folderName = `${project.name.toLowerCase().replace(/\s/g, "_")}-${container.type}`;
-
-    // Get all Docker service containers for this deployment
-    const serviceContainers: any[] = await this.dockerService.getServiceContainers(getStringIds(container.id));
-    console.debug(`Found ${serviceContainers.length} containers for service ${serviceName}`);
-
-    const restorePromises = [];
-
-    for (const target of serviceConfig.backupTargets) {
-      // Find container by checking if the name contains the target container name
-      const targetContainer = serviceContainers.find(sc =>
-        sc.Names.includes(`_${target.containerName}`)
-      );
-
-      if (!targetContainer) {
-        console.error(`Container ${target.containerName} not found for service ${serviceName}. Available containers: ${serviceContainers.map(c => c.Names).join(', ')}`);
-        continue;
-      }
-
-      const dockerId = targetContainer.ID;
-      const targetFileName = `${target.containerName}-${getStringIds(container.id)}-${new Date().toISOString().replace(/[:|.]/g, "-")}`;
-
-      if (target.type === 'DATABASE') {
-        restorePromises.push(this.restoreServiceDatabase(backup, dockerId, targetFileName, target.dbType, folderName, key));
-      } else if (target.type === 'VOLUME' && target.path) {
-        restorePromises.push(this.restoreServiceVolume(backup, dockerId, targetFileName, target.path, folderName, key));
-      }
-    }
+    const backupId = getStringIds(backup.id);
+    let status = BackupStatus.SUCCEEDED;
 
     try {
-      await Promise.all(restorePromises);
-
-      await this.containerService.updateForce(containerId, {status: ContainerStatus.DEPLOYED});
-
-      if (additionalInfos?.callbackUrl) {
-        const endTime = new Date().getTime();
-        try {
-          await axios.post(additionalInfos.callbackUrl, {
-            status: BackupStatus.SUCCEEDED,
-            key,
-            duration: endTime - startTime
-          });
-        } catch (e) {
-          console.debug(`Callback for ${container.name} failed with error ${e}`);
-        }
+      await this.mainDbModel.updateOne({_id: backupId}, {$set: {restoreLog: []}}).exec();
+      const container = await this.containerService.getForce(containerId);
+      const config = SERVICE_BACKUP_CONFIGS[container?.type as unknown as SupportedBackupServices];
+      if (!config) {
+        throw new Error(`Restore is not supported for ${container?.type}`);
       }
+      const target = restoreTargetOf(config.backupTargets, key);
+      if (!target) {
+        throw new Error(`The archive ${key} belongs to none of: ${config.backupTargets.map((t) => t.containerName).join(', ')}`);
+      }
+      await this.restoreServiceTarget(getStringIds(container.id), key, backup, target);
+      await this.pushRestoreLog(backupId, `Restore of ${target.containerName} finished`);
     } catch (error) {
-      console.error(`Service restore failed: ${error}`);
+      status = BackupStatus.FAILED;
+      console.error(`Service restore failed: ${error?.message ?? error}`);
+      await this.pushRestoreLog(backupId, `ERROR: Restore failed: ${error?.message ?? error}`);
+    } finally {
       await this.containerService.updateForce(containerId, {status: ContainerStatus.DEPLOYED});
+    }
 
-      if (additionalInfos?.callbackUrl) {
-        const endTime = new Date().getTime();
-        try {
-          await axios.post(additionalInfos.callbackUrl, {
-            status: BackupStatus.FAILED,
-            key,
-            duration: endTime - startTime
-          });
-        } catch (e) {
-          console.debug(`Callback for ${container.name} failed with error ${e}`);
-        }
+    if (additionalInfos?.callbackUrl) {
+      try {
+        await axios.post(additionalInfos.callbackUrl, {status, key, duration: new Date().getTime() - startTime});
+      } catch (e) {
+        console.debug(`Callback for ${containerId} failed with error ${e}`);
       }
     }
   }
 
-  async restoreServiceDatabase(backup: Backup, dockerId: string, fileName: string, dbType: string, folderName: string, s3Key: string) {
-    let commands = [];
-
-    switch (dbType) {
-      case 'postgresql':
-        commands = [
-          `echo "Starting PostgreSQL restore as root user"`,
-          `whoami`,
-          'if which apt-get > /dev/null; then echo "Installing via apt-get" && apt-get update && apt-get install -y --no-install-recommends apt-utils awscli postgresql-client; elif which apk > /dev/null; then echo "Installing via apk" && apk add --no-cache aws-cli postgresql-client; else echo "No package manager found, checking if tools are pre-installed"; fi',
-          `echo 'Downloading backup from S3...'`,
-          `aws s3 cp s3://${backup.bucket}/${s3Key} /tmp/${fileName}.tar.gz --region ${backup.region} --endpoint-url ${backup.host}`,
-          `echo 'Extracting backup...'`,
-          `cd /tmp && tar -xzf ${fileName}.tar.gz`,
-          `echo 'Stopping PostgreSQL temporarily for restore'`,
-          `pg_ctl stop -D /var/lib/postgresql/data || echo "PostgreSQL already stopped"`,
-          `echo 'Starting PostgreSQL restore...'`,
-          `pg_ctl start -D /var/lib/postgresql/data`,
-          `sleep 5`,
-          `echo 'Dropping existing database...'`,
-          `PGPASSWORD=$POSTGRES_PASSWORD dropdb -h localhost -U $POSTGRES_USER $POSTGRES_DB --if-exists`,
-          `echo 'Creating new database...'`,
-          `PGPASSWORD=$POSTGRES_PASSWORD createdb -h localhost -U $POSTGRES_USER $POSTGRES_DB`,
-          `echo 'Restoring database from backup...'`,
-          `PGPASSWORD=$POSTGRES_PASSWORD psql -h localhost -U $POSTGRES_USER -d $POSTGRES_DB < /tmp/${fileName}.sql`,
-          `rm -rf /tmp/${fileName}.tar.gz /tmp/${fileName}.sql`,
-          `echo 'Finished PostgreSQL restore'`,
-        ];
-        break;
-      case 'mongodb':
-        commands = [
-          'apt-get update && apt-get install -y --no-install-recommends apt-utils awscli',
-          `aws s3 cp s3://${backup.bucket}/${s3Key} /tmp/${fileName}.tar.gz --region ${backup.region} --endpoint-url ${backup.host}`,
-          `tar -xvf /tmp/${fileName}.tar.gz`,
-          `mongorestore --drop --uri="mongodb://localhost:27017" /tmp/${fileName}`,
-          `rm -rf /tmp/${fileName} /tmp/${fileName}.tar.gz`,
-          `echo 'Finished MongoDB restore'`,
-        ];
-        break;
-      default:
-        console.error(`Unsupported database type for restore: ${dbType}`);
-        return;
+  /** Copies the archive into the container of the target and restores it there. */
+  private async restoreServiceTarget(containerId: string, key: string, backup: Backup, target: BackupTarget) {
+    // A failing log entry must not end the restore half way: a stopped service would not start again.
+    const log = (line: string) =>
+      this.pushRestoreLog(getStringIds(backup.id), `[${target.containerName}] ${line}`).catch((e) => console.error(e));
+    const serviceContainers: any[] = await this.dockerService.getServiceContainers(containerId);
+    const dockerId = serviceContainers.find((sc) => sc.Names.includes(`_${target.containerName}`))?.ID;
+    if (!dockerId) {
+      throw new Error(`Container ${target.containerName} is not running`);
     }
 
-    return new Promise((resolve, reject) => {
-      const spawnProcess = dockerExecS3(dockerId, commands.join(' ; '), backup, {asRoot: true});
+    const stamp = new Date().toISOString().replace(/\D/g, '');
+    const name = `restore-${target.containerName}-${stamp}`;
+    // The instance downloads the archive itself: not every service image has or can install the AWS CLI.
+    const dir = await mkdtemp(join(tmpdir(), 'dp-restore-'));
+    try {
+      await log('Downloading archive...');
+      await this.downloadArchive(backup, key, join(dir, 'archive'));
+      await execa('docker', ['cp', join(dir, 'archive'), `${dockerId}:/tmp/${name}.tar.gz`]);
+    } finally {
+      await rm(dir, {force: true, recursive: true});
+    }
 
-      spawnProcess.stdout.on('data', async (data) => {
-        if (data.toString()) {
-          const lines = data.toString().split('\n');
-          lines.forEach((line) => {
-            this.pushRestoreLog(getStringIds(backup.id), `[${fileName}] ${line}`);
-          });
-        }
-      });
+    if (target.type === 'VOLUME') {
+      await this.runRestoreScript(dockerId, volumeRestoreScript(name, stamp, target.path), log);
+      return;
+    }
+    if (target.dbType !== 'postgresql') {
+      throw new Error(`Unsupported database type for restore: ${target.dbType}`);
+    }
 
-      spawnProcess.stderr.on('data', async (data) => {
-        if (data.toString()) {
-          const lines = data.toString().split('\n');
-          lines.forEach((line) => {
-            this.pushRestoreLog(getStringIds(backup.id), `[${fileName}] ERROR: ${line}`);
-          });
-        }
-      });
-
-      spawnProcess.on('error', (code) => {
-        console.error(`Database restore failed for ${fileName} with code ${code}`);
-        reject(code);
-      });
-
-      spawnProcess.on('close', (code) => {
-        console.debug(`Database restore finished for ${fileName} with code ${code}`);
-        if (code === 0) {
-          resolve(code);
-        } else {
-          reject(code);
-        }
-      });
-    });
+    await this.runRestoreScript(dockerId, postgresLoadScript(name, stamp), log);
+    const services = (target.stopForRestore ?? []).map((service) => `${containerId}_${service}`);
+    const stopped: { name: string; replicas: string }[] = [];
+    let swapStarted = false;
+    try {
+      for (const service of services) {
+        const {stdout} = await execa('docker', ['service', 'inspect', '--format', '{{.Spec.Mode.Replicated.Replicas}}', service]);
+        stopped.push({name: service, replicas: stdout.trim()});
+        await log(`Stopping ${service}...`);
+        await execa('docker', ['service', 'scale', '--detach=false', `${service}=0`]);
+      }
+      swapStarted = true;
+      await this.runRestoreScript(dockerId, postgresSwapScript(stamp), log);
+    } catch (error) {
+      if (!swapStarted) {
+        await this.runRestoreScript(dockerId, postgresDiscardScript(stamp), log).catch((e) => console.error(e));
+      }
+      throw error;
+    } finally {
+      await this.startServices(stopped.reverse(), log);
+    }
   }
 
-  async restoreServiceVolume(backup: Backup, dockerId: string, fileName: string, path: string, folderName: string, s3Key: string) {
-    const commands = [
-      `echo "Starting volume restore for ${path} as root user"`,
-      `whoami`,
-      'which apt-get > /dev/null && apt-get update && apt-get install -y --no-install-recommends apt-utils awscli || (which apk > /dev/null && apk add --no-cache aws-cli) || echo "Package manager not found, assuming aws-cli is pre-installed"',
-      `echo 'Downloading backup from S3...'`,
-      `aws s3 cp s3://${backup.bucket}/${s3Key} /tmp/${fileName}.tar.gz --region ${backup.region} --endpoint-url ${backup.host}`,
-      `echo 'Extracting backup...'`,
-      `cd /tmp && tar -xzf ${fileName}.tar.gz`,
-      `echo 'Backing up existing data...'`,
-      `mv ${path} ${path}.backup.$(date +%s) || echo "No existing data to backup"`,
-      `echo 'Restoring files to ${path}...'`,
-      `cp -r /tmp/${fileName} ${path}`,
-      `rm -rf /tmp/${fileName}.tar.gz /tmp/${fileName}`,
-      `echo 'Finished volume restore for ${path}'`,
-    ];
+  /** Starts every service again, also when one of them fails: none may stay stopped because of another. */
+  private async startServices(services: { name: string; replicas: string }[], log: (line: string) => Promise<void>) {
+    const failed: string[] = [];
+    for (const service of services) {
+      try {
+        await log(`Starting ${service.name}...`);
+        await execa('docker', ['service', 'scale', '--detach=false', `${service.name}=${service.replicas}`], {timeout: 5 * 60 * 1000});
+      } catch (e) {
+        failed.push(service.name);
+        console.error(`Starting ${service.name} failed: ${e.message}`);
+      }
+    }
+    if (failed.length) {
+      throw new Error(`Not running again after the restore: ${failed.join(', ')}`);
+    }
+  }
 
-    return new Promise((resolve, reject) => {
-      const spawnProcess = dockerExecS3(dockerId, commands.join(' ; '), backup, {asRoot: true});
+  private async downloadArchive(backup: Backup, key: string, file: string) {
+    const s3Client = new S3Client({
+      endpoint: backup.host,
+      region: backup.region,
+      credentials: {
+        accessKeyId: backup.key,
+        secretAccessKey: backup.secret,
+      },
+      forcePathStyle: true,
+    } as any);
+    const {Body} = await s3Client.send(new GetObjectCommand({Bucket: backup.bucket, Key: key}));
+    await pipeline(Body as NodeJS.ReadableStream, createWriteStream(file, {mode: 0o600}));
+  }
 
-      spawnProcess.stdout.on('data', async (data) => {
-        if (data.toString()) {
-          const lines = data.toString().split('\n');
-          lines.forEach((line) => {
-            this.pushRestoreLog(getStringIds(backup.id), `[${fileName}] ${line}`);
-          });
-        }
-      });
-
-      spawnProcess.stderr.on('data', async (data) => {
-        if (data.toString()) {
-          const lines = data.toString().split('\n');
-          lines.forEach((line) => {
-            this.pushRestoreLog(getStringIds(backup.id), `[${fileName}] ERROR: ${line}`);
-          });
-        }
-      });
-
-      spawnProcess.on('error', (code) => {
-        console.error(`Volume restore failed for ${fileName} with code ${code}`);
-        reject(code);
-      });
-
-      spawnProcess.on('close', (code) => {
-        console.debug(`Volume restore finished for ${fileName} with code ${code}`);
-        if (code === 0) {
-          resolve(code);
-        } else {
-          reject(code);
-        }
-      });
-    });
+  /** Runs a restore script as root in the container and writes its output to the restore log. */
+  private async runRestoreScript(dockerId: string, script: string, log: (line: string) => Promise<void>) {
+    const result = await execa('docker', ['exec', '-u', 'root', dockerId, 'sh', '-c', script], {all: true, reject: false});
+    for (const line of (result.all ?? '').split('\n').filter(Boolean)) {
+      await log(line);
+    }
+    if (result.exitCode !== 0) {
+      throw new Error(`Step failed with exit code ${result.exitCode}, see the lines above`);
+    }
   }
 
   async processUpload(id: string) {
