@@ -448,6 +448,31 @@ describe('BackupService: /tmp of the backed-up container after a backup (DEV-439
     });
   });
 
+  describe('nothing or not everything is backed up', () => {
+    it.each([
+      ['DATABASE', { kind: 'DATABASE', type: 'MONGO' }],
+      ['VOLUME', { kind: 'CUSTOM', type: 'CUSTOM' }],
+      ['SERVICE', { kind: 'SERVICE', type: 'DIRECTUS' }],
+    ])('a %s backup that does not start says so in its log', async (type, container) => {
+      const instance = service({ ...container, status: 'RESTORING' });
+      await instance.backup({ ...s3Backup, type } as any);
+
+      expect(spawn).not.toHaveBeenCalled();
+      expect(log).toEqual(['Backup skipped: container is RESTORING']);
+    });
+
+    it('a service backup without its database fails, the files are backed up all the same', async () => {
+      const instance = service({ kind: 'SERVICE', type: 'DIRECTUS' });
+      (instance as any).dockerService.getServiceContainers = async () => [{ ID: 'docker-id', Names: 'x_directus.1.y' }];
+      const files = jest.spyOn(instance, 'backupServiceVolume').mockResolvedValue(undefined);
+      await instance.backup({ ...s3Backup, type: 'SERVICE' } as any, { callbackUrl: 'https://callback.example.test' });
+
+      expect(files).toHaveBeenCalledTimes(1);
+      expect(log.join('\n')).toContain('not running and not backed up: database');
+      expect(axios.post).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ status: 'FAILED' }));
+    });
+  });
+
   describe('encryption (SEC-28)', () => {
     const encrypted = { ...s3Backup, type: 'DATABASE', ageRecipient: RECIPIENT };
 

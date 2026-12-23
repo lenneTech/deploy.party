@@ -1,7 +1,9 @@
-import { ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3';
+import { GetObjectCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3';
 import { Upload } from '@aws-sdk/lib-storage';
 import { ChildProcess } from 'child_process';
+import { createWriteStream } from 'fs';
 import { Readable } from 'stream';
+import { pipeline } from 'stream/promises';
 import { BackupTarget, dockerExec } from './backup-encryption.helper';
 
 const MIB = 1024 * 1024;
@@ -10,6 +12,8 @@ const MIN_PART_SIZE = 8 * MIB;
 const PARALLEL_PARTS = 4;
 /** S3 accepts at most this many parts per object. */
 const MAX_PARTS = 10000;
+/** A connection without any data for this long counts as broken. */
+const IDLE_LIMIT = 5 * 60 * 1000;
 
 /** Size of the parts for an archive: small, but large enough that MAX_PARTS are enough. */
 export function partSizeFor(size: number): number {
@@ -27,7 +31,7 @@ function createS3Client(backup: BackupTarget): S3Client {
     forcePathStyle: true,
     maxAttempts: 5,
     // Without limits a connection that hangs would keep the backup running forever. requestTimeout counts idle time.
-    requestHandler: { connectionTimeout: 30 * 1000, requestTimeout: 5 * 60 * 1000 },
+    requestHandler: { connectionTimeout: 30 * 1000, requestTimeout: IDLE_LIMIT },
   } as any);
 }
 
@@ -131,6 +135,38 @@ export async function uploadFromContainer(
   } catch (e) {
     await options.log(`S3 upload failed: ${e.message}`);
     throw e;
+  } finally {
+    client.destroy();
+  }
+}
+
+/**
+ * Writes a stream to a file and fails when no data arrives for `idleLimit` ms. The limits of the S3 client end with the
+ * response header, so a download that stalls afterwards would keep the container in RESTORING, and no backup would run.
+ */
+export async function writeWithIdleLimit(body: Readable, file: string, idleLimit = IDLE_LIMIT): Promise<void> {
+  const stalled = () => body.destroy(new Error(`no data for ${Math.round(idleLimit / 1000)} seconds`));
+  let timer = setTimeout(stalled, idleLimit);
+  const watch = async function* (source: AsyncIterable<Buffer>) {
+    for await (const chunk of source) {
+      clearTimeout(timer);
+      yield chunk;
+      timer = setTimeout(stalled, idleLimit);
+    }
+  };
+  try {
+    await pipeline(body, watch, createWriteStream(file, { mode: 0o600 }));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Downloads an archive from S3 to a file of this instance. */
+export async function downloadToFile(backup: BackupTarget, key: string, file: string): Promise<void> {
+  const client = createS3Client(backup);
+  try {
+    const { Body } = await client.send(new GetObjectCommand({ Bucket: backup.bucket, Key: key }));
+    await writeWithIdleLimit(Body as Readable, file);
   } finally {
     client.destroy();
   }

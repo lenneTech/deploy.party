@@ -8,7 +8,7 @@ import {BackupCreateInput} from './inputs/backup-create.input';
 import {BackupInput} from './inputs/backup.input';
 import {SchedulerRegistry} from "@nestjs/schedule";
 import {CronJob} from "cron";
-import {DeleteObjectCommand, GetObjectCommand, paginateListObjectsV2, S3Client} from "@aws-sdk/client-s3";
+import {DeleteObjectCommand, paginateListObjectsV2, S3Client} from "@aws-sdk/client-s3";
 import {ProjectService} from "../project/project.service";
 import {DockerService} from "../../common/services/docker.service";
 import {Container} from "../container/container.model";
@@ -24,13 +24,11 @@ import {BackupType} from "./enum/backup-type.enum";
 import {BackupTarget, SERVICE_BACKUP_CONFIGS, SupportedBackupServices} from "./types/service-backup-config.interface";
 import {BackupTmpFiles, packFolder, withStagingCleanup, withTmpCleanup} from "../../common/helpers/backup-tmp-cleanup.helper";
 import {postgresDiscardScript, postgresLoadScript, postgresSwapScript, restoreTargetOf, volumeRestoreScript} from "../../common/helpers/service-restore.helper";
-import {createWriteStream} from "fs";
 import {mkdtemp, open, rm} from "fs/promises";
 import {tmpdir} from "os";
 import {dirname, join} from "path";
-import {pipeline} from "stream/promises";
 import {encryptCommands, ENCRYPTION_KEY_MISSING, encryptionTmpFiles, isEncryptedKey, parseAgeRecipient} from "../../common/helpers/backup-encryption.helper";
-import {runInContainer, uploadFromContainer} from "../../common/helpers/backup-transfer.helper";
+import {downloadToFile, runInContainer, uploadFromContainer} from "../../common/helpers/backup-transfer.helper";
 
 /**
  * Backup service
@@ -382,12 +380,18 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     return `${envConfig.projectsDir}/backups/${fileName}.tar.gz`;
   }
 
+  /** A run that does not start leaves a trace, otherwise missing backups go unnoticed. */
+  private async logSkipped(backup: Backup, container?: Container): Promise<void> {
+    await this.pushLog(getStringIds(backup.id), `Backup skipped: container is ${container?.status ?? 'missing'}`);
+  }
+
   async backup(backup: Backup, additionalInfos?: {callbackUrl?: string}) {
     console.debug(`Backup for ${backup.id} started at ${new Date().toISOString()}`);
     const startTime = new Date().getTime();
     const container = await this.containerService.get(getStringIds(backup.container));
 
     if (!container || container.status !== ContainerStatus.DEPLOYED) {
+      await this.logSkipped(backup, container);
       return;
     }
 
@@ -483,6 +487,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     const container = await this.containerService.get(getStringIds(backup.container));
 
     if (!container || container.status !== ContainerStatus.DEPLOYED) {
+      await this.logSkipped(backup, container);
       return;
     }
 
@@ -501,6 +506,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     // Get all Docker service containers for this deployment
     const serviceContainers: any[] = await this.dockerService.getServiceContainers(getStringIds(container.id));
     const backupPromises = [];
+    const missing: string[] = [];
 
     for (const target of serviceConfig.backupTargets) {
       // Find container by checking if the name contains the target container name
@@ -510,6 +516,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
 
       if (!targetContainer) {
         console.error(`Container ${target.containerName} not found for service ${serviceName}. Available containers: ${serviceContainers.map(c => c.Names).join(', ')}`);
+        missing.push(target.containerName);
         continue;
       }
 
@@ -525,6 +532,11 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
 
     try {
       await Promise.all(backupPromises);
+      // The other targets are backed up all the same, but the backup as a whole is incomplete.
+      if (missing.length) {
+        await this.pushLog(getStringIds(backup.id), `ERROR: not running and not backed up: ${missing.join(', ')}`);
+        throw new Error(`Containers not running: ${missing.join(', ')}`);
+      }
 
       if (additionalInfos?.callbackUrl) {
         const endTime = new Date().getTime();
@@ -636,6 +648,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     const container = await this.containerService.get(getStringIds(backup.container));
 
     if (!container || container.status !== ContainerStatus.DEPLOYED) {
+      await this.logSkipped(backup, container);
       return;
     }
 
@@ -977,18 +990,8 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     }
   }
 
-  private async downloadArchive(backup: Backup, key: string, file: string) {
-    const s3Client = new S3Client({
-      endpoint: backup.host,
-      region: backup.region,
-      credentials: {
-        accessKeyId: backup.key,
-        secretAccessKey: backup.secret,
-      },
-      forcePathStyle: true,
-    } as any);
-    const {Body} = await s3Client.send(new GetObjectCommand({Bucket: backup.bucket, Key: key}));
-    await pipeline(Body as NodeJS.ReadableStream, createWriteStream(file, {mode: 0o600}));
+  private downloadArchive(backup: Backup, key: string, file: string): Promise<void> {
+    return downloadToFile(backup, key, file);
   }
 
   /** Runs a restore script as root in the container and writes its output to the restore log. */
