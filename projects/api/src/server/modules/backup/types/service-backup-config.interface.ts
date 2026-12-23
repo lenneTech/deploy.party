@@ -8,6 +8,8 @@ export interface BackupTarget {
   type: 'DATABASE' | 'VOLUME';
   path?: string;
   dbType?: 'postgresql' | 'mongodb' | 'mariadb';
+  /** Services that are stopped while a restored database replaces the running one. */
+  stopForRestore?: string[];
 }
 
 export enum SupportedBackupServices {
@@ -21,7 +23,9 @@ export const SERVICE_BACKUP_CONFIGS: Record<SupportedBackupServices, ServiceBack
       {
         containerName: 'database',
         type: 'DATABASE',
-        dbType: 'postgresql'
+        dbType: 'postgresql',
+        // The cache holds schema and content of the previous database and starts empty.
+        stopForRestore: ['directus', 'cache'],
       },
       {
         containerName: 'directus',
