@@ -59,6 +59,14 @@ export function postgresLoadScript(name: string, stamp: string): string {
     `if ! tail -n 20 "$dump" | grep -q '^-- PostgreSQL database dump complete'; then echo 'The database dump is incomplete'; exit 1; fi`,
     `echo 'Loading dump into the new database ${restored}...'`,
     `createdb -T template0 ${restored}`,
+    // The backup installs the newest pg_dump, which can be newer than this server and its psql. Its dump then contains a
+    // setting and two psql commands that both do not know. Data rows never match: COPY doubles the backslash.
+    `if [ -z "$(psql -At -d ${restored} -c "SELECT 1 FROM pg_settings WHERE name = 'transaction_timeout'")" ]; then`,
+    `  sed -i -e '1,40{/^SET transaction_timeout = 0;$/d;}' "$dump"`,
+    `fi`,
+    `if ! printf '%s\\n' '\\restrict check' '\\unrestrict check' | psql -v ON_ERROR_STOP=1 -q -d ${restored} >/dev/null 2>&1; then`,
+    `  sed -i -e '/^\\\\restrict /d' -e '/^\\\\unrestrict /d' "$dump"`,
+    `fi`,
     `psql -v ON_ERROR_STOP=1 --single-transaction -q -o /dev/null -d ${restored} -f "$dump"`,
     `tables=$(psql -At -d ${restored} -c "SELECT count(*) FROM information_schema.tables WHERE table_type = 'BASE TABLE' AND table_schema NOT IN ('pg_catalog', 'information_schema')")`,
     `if [ "$tables" -eq 0 ]; then echo 'The restored database contains no tables'; exit 1; fi`,

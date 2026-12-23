@@ -416,7 +416,7 @@ describe('BackupService: restore of a service backup (SEC-141)', () => {
   }
 
   /** Runs a restore in which the step `fails` fails, and returns the steps in order. */
-  async function restore(key: string, fails?: string, download = jest.fn()): Promise<string[]> {
+  async function restore(key: string, fails?: string, download = jest.fn(), logFailsAt?: string): Promise<string[]> {
     log = [];
     statuses = [];
     const steps: string[] = [];
@@ -435,7 +435,13 @@ describe('BackupService: restore of a service backup (SEC-141)', () => {
       {} as any,
       {
         updateOne: (_query: unknown, update: any) => ({
-          exec: async () => log.push(...(update.$push?.restoreLog.$each ?? [])),
+          exec: async () => {
+            const lines = update.$push?.restoreLog.$each ?? [];
+            if (logFailsAt && lines[0]?.includes(logFailsAt)) {
+              throw new Error('MongoDB not reachable');
+            }
+            log.push(...lines);
+          },
         }),
       } as any,
       {} as any,
@@ -506,5 +512,10 @@ describe('BackupService: restore of a service backup (SEC-141)', () => {
     const steps = await restore(databaseKey, `${id}_cache=1`);
     expect(steps.at(-1)).toBe(`${id}_directus=1`);
     expect(log.at(-1)).toContain(`Not running again after the restore: ${id}_cache`);
+  });
+
+  it('starts the service again when the log cannot be written', async () => {
+    const steps = await restore(databaseKey, undefined, undefined, '[database]');
+    expect(steps.slice(-3)).toEqual(['swap in db-id', `${id}_cache=1`, `${id}_directus=1`]);
   });
 });

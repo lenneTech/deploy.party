@@ -1023,7 +1023,9 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
 
   /** Copies the archive into the container of the target and restores it there. */
   private async restoreServiceTarget(containerId: string, key: string, backup: Backup, target: BackupTarget) {
-    const log = (line: string) => this.pushRestoreLog(getStringIds(backup.id), `[${target.containerName}] ${line}`);
+    // A failing log entry must not end the restore half way: a stopped service would not start again.
+    const log = (line: string) =>
+      this.pushRestoreLog(getStringIds(backup.id), `[${target.containerName}] ${line}`).catch((e) => console.error(e));
     const serviceContainers: any[] = await this.dockerService.getServiceContainers(containerId);
     const dockerId = serviceContainers.find((sc) => sc.Names.includes(`_${target.containerName}`))?.ID;
     if (!dockerId) {
