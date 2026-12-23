@@ -2,16 +2,10 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, w
 import { tmpdir } from 'os';
 import { join } from 'path';
 
-// The backup chains run inside the backed-up container via `docker exec … sh -c <script>`. These tests take the script
-// the service hands to `docker exec`, run it in a local shell with stand-ins for aws, mariadb-dump and mongodump, and
-// check what a container would keep in /tmp afterwards (DEV-4397) and what would reach S3.
-jest.mock('child_process', () => {
-  const actual = jest.requireActual('child_process');
-  return {
-    ...actual,
-    spawn: jest.fn(() => ({ stdout: { on: jest.fn() }, stderr: { on: jest.fn() }, on: jest.fn() })),
-  };
-});
+// The scripts of a backup run inside the backed-up container via `docker exec … sh -c <script>`. These tests run them in a
+// local shell with stand-ins for mariadb-dump and mongodump, and S3 is a folder. They check what a container would keep
+// in /tmp afterwards (DEV-4397) and what would reach S3 (SEC-169).
+jest.mock('child_process', () => ({ ...jest.requireActual('child_process'), spawn: jest.fn() }));
 jest.mock('@lenne.tech/nest-server', () => ({
   ConfigService: class {},
   CrudService: class {
@@ -22,7 +16,44 @@ jest.mock('@lenne.tech/nest-server', () => ({
   getStringIds: (value: any) => (value && typeof value === 'object' && 'id' in value ? String(value.id) : String(value)),
 }));
 jest.mock('@nestjs/mongoose', () => ({ InjectModel: () => () => undefined }));
-jest.mock('@aws-sdk/client-s3', () => ({}));
+const mockS3 = { clients: [] as any[], dir: '', fails: false, missingBytes: 0, uploads: [] as any[] };
+jest.mock('@aws-sdk/client-s3', () => {
+  const { existsSync, statSync } = jest.requireActual('fs');
+  return {
+    ListObjectsV2Command: class {
+      constructor(readonly input: any) {}
+    },
+    S3Client: class {
+      constructor(config: any) {
+        mockS3.clients.push(config);
+      }
+      destroy() {}
+      async send({ input }: any) {
+        const file = `${mockS3.dir}/${input.Prefix.split('/').pop()}`;
+        return { Contents: existsSync(file) ? [{ Key: input.Prefix, Size: statSync(file).size - mockS3.missingBytes }] : [] };
+      }
+    },
+  };
+});
+// Like the real one: the object exists only when the whole body arrived.
+jest.mock('@aws-sdk/lib-storage', () => ({
+  Upload: class {
+    constructor(readonly options: any) {}
+    async done() {
+      const chunks = [];
+      for await (const chunk of this.options.params.Body) {
+        if (mockS3.fails) {
+          throw new Error('S3 not reachable');
+        }
+        chunks.push(chunk);
+      }
+      const { Bucket, Key } = this.options.params;
+      jest.requireActual('fs').writeFileSync(`${mockS3.dir}/${Key.split('/').pop()}`, Buffer.concat(chunks));
+      mockS3.uploads.push(`${Bucket}/${Key}`);
+    }
+  },
+}));
+jest.mock('axios', () => ({ __esModule: true, default: { post: jest.fn() } }));
 jest.mock('execa', () => ({ execa: jest.fn() }));
 jest.mock('../../../config.env', () => ({
   __esModule: true,
@@ -39,20 +70,19 @@ jest.mock('../container/container.service', () => ({ ContainerService: class {} 
 jest.mock('../../common/services/docker.service', () => ({ DockerService: class {} }));
 
 import { spawn, spawnSync } from 'child_process';
+import axios from 'axios';
 import { execa } from 'execa';
+import { partSizeFor } from '../../common/helpers/backup-transfer.helper';
 import { BackupService } from './backup.service';
 
 const STUBS: Record<string, string> = {
-  // `aws s3 cp <local> <s3-uri>` copies into the fake bucket, `aws s3 ls <s3-uri>` looks there.
-  aws: `#!/bin/sh
-echo "aws $*" >> "$DP_TEST_S3_DIR/../aws.log"
-case "$1 $2" in
-  "s3 cp") [ -n "$DP_TEST_S3_FAIL" ] && exit 1; /bin/cp "$3" "$DP_TEST_S3_DIR/$(basename "$4")" ;;
-  "s3 ls") [ -f "$DP_TEST_S3_DIR/$(basename "$3")" ] && echo "1 $(basename "$3")" || exit 1 ;;
-esac
-exit 0
+  // The containers must need neither: a call would fail the backup.
+  aws: '#!/bin/sh\nexit 1\n',
+  'apt-get': '#!/bin/sh\nexit 1\n',
+  // `stat -c %s <file>`, which macOS does not know
+  stat: `#!/bin/sh
+wc -c < "$3"
 `,
-  'apt-get': '#!/bin/sh\nexit 0\n',
   'mariadb-dump': `#!/bin/sh
 while [ $# -gt 0 ]; do [ "$1" = "-r" ] && out="$2"; shift; done
 echo "-- dump" > "$out"
@@ -71,7 +101,8 @@ exec /bin/cp "$@"
 // `age -r <recipient> -o <out> <in>`: marks the content, so a test can tell encrypted from unencrypted archives.
 const AGE_STUB = `#!/bin/sh
 [ "$1 $3" = "-r -o" ] || exit 2
-if [ -n "$DP_TEST_AGE_FAIL" ]; then echo partial > "$4"; echo "age: error"; exit 1; fi
+FAILS=
+if [ -n "$FAILS" ]; then echo partial > "$4"; echo "age: error"; exit 1; fi
 { echo "ENCRYPTED for $2"; /bin/cat "$5"; } > "$4"
 `;
 
@@ -84,6 +115,8 @@ describe('BackupService: /tmp of the backed-up container after a backup (DEV-439
   let stubDir: string;
   let containerId: string;
   let seq = 0;
+  let log: string[];
+  let logFails: boolean;
 
   beforeEach(() => {
     work = mkdtempSync(join(tmpdir(), 'dp-backup-spec-'));
@@ -100,7 +133,22 @@ describe('BackupService: /tmp of the backed-up container after a backup (DEV-439
     process.env.DP_TEST_PROJECTS_DIR = join(work, 'projects');
     mkdirSync(join(work, 'projects', containerId), { recursive: true });
     writeFileSync(join(work, 'projects', containerId, '.env'), 'MYSQL_USER=u\nMYSQL_PASSWORD=p\nMYSQL_DATABASE=d\n');
-    (spawn as unknown as jest.Mock).mockClear();
+    log = [];
+    logFails = false;
+    Object.assign(mockS3, { clients: [], dir: s3Dir, fails: false, missingBytes: 0, uploads: [] });
+    (axios.post as jest.Mock).mockReset();
+    // `docker exec [-i] [-u root] docker-id sh -c <script>` runs the script here.
+    (spawn as unknown as jest.Mock).mockReset().mockImplementation((command: string, args: string[], options: any) => {
+      expect(command).toBe('docker');
+      expect(args[0]).toBe('exec');
+      expect(args.slice(args.indexOf('docker-id'), -1)).toEqual(['docker-id', 'sh', '-c']);
+      // The container never sees the S3 credentials and needs no tools for S3.
+      expect(args.join(' ') + JSON.stringify(options)).not.toMatch(/S3KEYID|S3SECRET|AWS_|aws|apt-get|apk/);
+      return jest.requireActual('child_process').spawn('sh', ['-c', args.at(-1)], {
+        ...options,
+        env: { ...process.env, PATH: `${stubDir}:${process.env.PATH}` },
+      });
+    });
   });
 
   afterEach(() => {
@@ -117,7 +165,14 @@ describe('BackupService: /tmp of the backed-up container after a backup (DEV-439
       {} as any,
       {
         findById: () => ({ lean: () => ({ exec: async () => stored }) }),
-        updateOne: () => ({ exec: async () => undefined }),
+        updateOne: (_query: unknown, update: any) => ({
+          exec: async () => {
+            if (logFails) {
+              throw new Error('MongoDB not reachable');
+            }
+            log.push(...update.$push.log.$each);
+          },
+        }),
       } as any,
       {} as any,
       {} as any,
@@ -127,35 +182,18 @@ describe('BackupService: /tmp of the backed-up container after a backup (DEV-439
     );
   }
 
-  /** The script the service handed to `docker exec <id> sh -c`. */
-  function dockerExecScript(): string {
-    const calls = (spawn as unknown as jest.Mock).mock.calls;
-    expect(calls).toHaveLength(1);
-    const [command, args, options] = calls[0];
-    expect(command).toBe('docker');
-    const flags = args.slice(0, args.indexOf('docker-id'));
-    expect(flags[0]).toBe('exec');
-    // The S3 credentials reach only this process: by name in the arguments, by value in the environment of the client.
-    expect(flags.join(' ')).toContain('-e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_DEFAULT_REGION');
-    expect(options.env).toMatchObject({ AWS_ACCESS_KEY_ID: 'S3KEYID', AWS_SECRET_ACCESS_KEY: 'S3SECRET' });
-    expect(args.join(' ')).not.toMatch(/S3KEYID|S3SECRET|aws configure/);
-    expect(args.slice(flags.length, -1)).toEqual(['docker-id', 'sh', '-c']);
-    return args.at(-1);
-  }
-
-  function runInContainer(script: string, options: { ageFails?: boolean; s3Fails?: boolean } = {}) {
-    return spawnSync('sh', ['-c', script], {
-      encoding: 'utf8',
-      // Stand-in for the age binary, which the service passes over stdin.
-      input: AGE_STUB,
-      env: {
-        ...process.env,
-        DP_TEST_AGE_FAIL: options.ageFails ? '1' : '',
-        PATH: `${stubDir}:${process.env.PATH}`,
-        DP_TEST_S3_DIR: s3Dir,
-        DP_TEST_S3_FAIL: options.s3Fails ? '1' : '',
-      },
-    });
+  /** Runs a backup to its end. The service only starts it, so the result comes from the method behind it. */
+  async function runBackup(
+    container: Record<string, unknown>,
+    backup: Record<string, unknown>,
+    additionalInfos?: { callbackUrl?: string },
+  ): Promise<Error | undefined> {
+    const instance = service(container);
+    const store = jest.spyOn(instance as any, 'storeArchive');
+    await instance.backup(backup as any, additionalInfos);
+    const error = await (store.mock.results[0].value as Promise<void>).then(() => undefined, (e) => e);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return error;
   }
 
   function archiveEntries(archive = join(s3Dir, readdirSync(s3Dir)[0])): string[] {
@@ -163,11 +201,11 @@ describe('BackupService: /tmp of the backed-up container after a backup (DEV-439
   }
 
   /** After a failed upload only the complete archive stays in /tmp, so the backup of that night is not lost. */
-  function expectOnlyTheArchiveKept(stdout: string): string[] {
+  function expectOnlyTheArchiveKept(): string[] {
     const kept = leftovers();
     expect(kept).toHaveLength(1);
     expect(kept[0]).toMatch(new RegExp(`^${containerId}-[0-9TZ-]+\\.tar\\.gz$`));
-    expect(stdout).toContain(`Backup not in S3, archive kept: /tmp/${kept[0]}`);
+    expect(log).toContain(`Backup not in S3, archive kept: /tmp/${kept[0]}`);
     return archiveEntries(`/tmp/${kept[0]}`);
   }
 
@@ -181,62 +219,110 @@ describe('BackupService: /tmp of the backed-up container after a backup (DEV-439
   };
 
   describe('MariaDB', () => {
-    const run = async (options?: { s3Fails?: boolean }) => {
-      await service({ kind: 'DATABASE', type: 'MARIA_DB' }).backup({ ...s3Backup, type: 'DATABASE' } as any);
-      return runInContainer(dockerExecScript(), options);
-    };
+    const run = (additionalInfos?: { callbackUrl?: string }) =>
+      runBackup({ kind: 'DATABASE', type: 'MARIA_DB' }, { ...s3Backup, type: 'DATABASE' }, additionalInfos);
 
     it('uploads the dump to the same place in S3 and leaves nothing in /tmp', async () => {
-      const result = await run();
+      expect(await run()).toBeUndefined();
 
-      expect(result.status).toBe(0);
-      expect(result.stdout).toContain('File verified in S3');
-      expect(result.stdout).toContain('Finished');
+      expect(log).toContain('S3 upload successful');
+      expect(log.at(-1)).toBe('Finished');
       const [archive] = readdirSync(s3Dir);
       expect(archive).toMatch(new RegExp(`^${containerId}-[0-9TZ-]+\\.tar\\.gz$`));
       expect(archiveEntries()).toEqual([archive.replace(/\.tar\.gz$/, '.sql')]);
-      expect(readFileSync(join(work, 'aws.log'), 'utf8')).toContain(
-        `s3 cp /tmp/${archive} s3://bucket/live-MARIA_DB/${archive} --region eu-central-1 --endpoint-url https://s3.example.test`,
-      );
+      expect(mockS3.uploads).toEqual([`bucket/live-MARIA_DB/${archive}`]);
+      expect(mockS3.clients[0]).toMatchObject({
+        credentials: { accessKeyId: 'S3KEYID', secretAccessKey: 'S3SECRET' },
+        endpoint: 'https://s3.example.test',
+        region: 'eu-central-1',
+      });
       expect(leftovers()).toEqual([]);
     });
 
     it('prints no credentials into the backup log when the container has no .env file', async () => {
       rmSync(join(work, 'projects', containerId, '.env'));
       process.env.DP_TEST_SECRET = 'must-not-be-logged';
-      const result = await run();
+      const error = await run();
       delete process.env.DP_TEST_SECRET;
 
-      expect(result.status).toBe(0);
-      expect(result.stdout + result.stderr).not.toContain('must-not-be-logged');
+      expect(error).toBeUndefined();
+      expect(log.join('\n')).not.toContain('must-not-be-logged');
     });
 
-    it('keeps only the archive of the dump when the upload fails, and the backup still fails', async () => {
-      const result = await run({ s3Fails: true });
+    it('keeps only the archive of the dump when the upload fails, and reports the failure', async () => {
+      mockS3.fails = true;
+      expect((await run({ callbackUrl: 'https://callback.example.test' }))?.message).toBe('S3 not reachable');
 
-      expect(result.status).not.toBe(0);
-      expect(result.stdout).toContain('S3 upload failed');
+      expect(log).toContain('S3 upload failed: S3 not reachable');
+      expect(log).not.toContain('Finished');
       expect(readdirSync(s3Dir)).toEqual([]);
-      const entries = expectOnlyTheArchiveKept(result.stdout);
+      const entries = expectOnlyTheArchiveKept();
       expect(entries).toHaveLength(1);
       expect(entries[0]).toMatch(/\.sql$/);
+      expect(axios.post).toHaveBeenCalledTimes(1);
+      expect(axios.post).toHaveBeenCalledWith('https://callback.example.test', expect.objectContaining({ status: 'FAILED' }));
+    });
+
+    // `cat` without arguments still has to write the age binary.
+    it.each([
+      ['breaks off with an error', '[ $# -eq 0 ] && exec /bin/cat; head -c 20 "$1"; exit 1', 'exit code 1'],
+      ['breaks off without an error', '[ $# -eq 0 ] && exec /bin/cat; head -c 20 "$1"', 'only 20 of'],
+    ])('is no backup when the stream from the container %s', async (_name, body, message) => {
+      writeFileSync(join(stubDir, 'cat'), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+
+      expect((await run())?.message).toContain(message);
+      expect(readdirSync(s3Dir)).toEqual([]);
+      expectOnlyTheArchiveKept();
+    });
+
+    it('is no backup when the object in S3 has another size', async () => {
+      mockS3.missingBytes = 1;
+
+      expect((await run())?.message).toMatch(/expected \d+ bytes in S3, found \d+/);
+      expectOnlyTheArchiveKept();
+    });
+
+    it('uploads nothing when the dump fails', async () => {
+      writeFileSync(join(stubDir, 'mariadb-dump'), '#!/bin/sh\necho "access denied" >&2\nexit 2\n', { mode: 0o755 });
+
+      expect((await run())?.message).toBe('exit code 2: access denied');
+      expect(readdirSync(s3Dir)).toEqual([]);
+      expect(leftovers()).toEqual([]);
+    });
+
+    it('goes on when the log cannot be written', async () => {
+      logFails = true;
+      jest.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      expect(await run({ callbackUrl: 'https://callback.example.test' })).toBeUndefined();
+      expect(readdirSync(s3Dir)).toHaveLength(1);
+      expect(leftovers()).toEqual([]);
+      expect(axios.post).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ status: 'SUCCEEDED' }));
+      jest.restoreAllMocks();
     });
   });
 
-  describe('MongoDB', () => {
-    it('uploads the dump and leaves nothing in /tmp; when the upload fails only the archive stays', async () => {
-      await service({ kind: 'DATABASE', type: 'MONGO' }).backup({ ...s3Backup, type: 'DATABASE' } as any);
-      const script = dockerExecScript();
+  it('chooses parts so that 10,000 are enough', () => {
+    const gib = 1024 ** 3;
+    expect(partSizeFor(1)).toBe(8 * 1024 ** 2);
+    for (const size of [10 * gib, 79 * gib, 500 * gib, 5000 * gib]) {
+      expect(Math.ceil(size / partSizeFor(size))).toBeLessThanOrEqual(10000);
+    }
+  });
 
-      expect(runInContainer(script).status).toBe(0);
+  describe('MongoDB', () => {
+    const run = () => runBackup({ kind: 'DATABASE', type: 'MONGO' }, { ...s3Backup, type: 'DATABASE' });
+
+    it('uploads the dump and leaves nothing in /tmp', async () => {
+      expect(await run()).toBeUndefined();
       expect(archiveEntries().some((entry) => entry.endsWith('/db/data.bson'))).toBe(true);
       expect(leftovers()).toEqual([]);
+    });
 
-      rmSync(s3Dir, { recursive: true, force: true });
-      mkdirSync(s3Dir);
-      const failed = runInContainer(script, { s3Fails: true });
-      expect(failed.status).not.toBe(0);
-      expect(expectOnlyTheArchiveKept(failed.stdout).some((entry) => entry.endsWith('/db/data.bson'))).toBe(true);
+    it('keeps only the archive when the upload fails', async () => {
+      mockS3.fails = true;
+      expect(await run()).toBeDefined();
+      expect(expectOnlyTheArchiveKept().some((entry) => entry.endsWith('/db/data.bson'))).toBe(true);
     });
   });
 
@@ -250,31 +336,37 @@ describe('BackupService: /tmp of the backed-up container after a backup (DEV-439
     });
 
     // Legacy backups without a type on a non-database container take the volume path.
-    const run = async (options?: { s3Fails?: boolean }) => {
-      await service({ kind: 'CUSTOM', type: 'CUSTOM' }).backup({ ...s3Backup, path: source } as any);
-      return runInContainer(dockerExecScript(), options);
-    };
+    const run = () => runBackup({ kind: 'CUSTOM', type: 'CUSTOM' }, { ...s3Backup, path: source });
 
     it('uploads the archive to the same place in S3 and leaves nothing in /tmp', async () => {
-      const result = await run();
+      expect(await run()).toBeUndefined();
 
-      expect(result.status).toBe(0);
-      expect(result.stdout).toContain('File verified in S3');
       const [archive] = readdirSync(s3Dir);
       const folder = archive.replace(/\.tar\.gz$/, '');
       expect(archiveEntries()).toContain(`${folder}/user_upload/image.jpg`);
-      expect(readFileSync(join(work, 'aws.log'), 'utf8')).toContain(
-        `s3 cp /tmp/${archive} s3://bucket/live-CUSTOM/${archive} --region eu-central-1 --endpoint-url https://s3.example.test`,
-      );
+      expect(mockS3.uploads).toEqual([`bucket/live-CUSTOM/${archive}`]);
       expect(leftovers()).toEqual([]);
     });
 
     it('keeps only the archive, not the copied folder, when the upload fails, and the backup still fails', async () => {
-      const result = await run({ s3Fails: true });
+      mockS3.fails = true;
 
-      expect(result.status).not.toBe(0);
-      expect(result.stdout).toContain('S3 upload failed');
-      expect(expectOnlyTheArchiveKept(result.stdout).some((entry) => entry.endsWith('/user_upload/image.jpg'))).toBe(true);
+      expect(await run()).toBeDefined();
+      expect(expectOnlyTheArchiveKept().some((entry) => entry.endsWith('/user_upload/image.jpg'))).toBe(true);
+    });
+
+    it('a service backup of files uploads them and fails when the upload fails', async () => {
+      const directus = service({ kind: 'SERVICE', type: 'DIRECTUS' });
+      const store = () =>
+        directus.backupServiceVolume(s3Backup as any, 'docker-id', `${containerId}-files`, source, 'live-DIRECTUS');
+
+      await store();
+      expect(mockS3.uploads).toEqual([`bucket/live-DIRECTUS/${containerId}-files.tar.gz`]);
+      expect(leftovers()).toEqual([]);
+
+      mockS3.fails = true;
+      await expect(store()).rejects.toThrow('S3 not reachable');
+      expect(leftovers()).toEqual([`${containerId}-files.tar.gz`]);
     });
   });
 
@@ -290,78 +382,77 @@ describe('BackupService: /tmp of the backed-up container after a backup (DEV-439
       delete process.env.AGE_BINARY;
     });
 
-    const run = async (backup: Record<string, unknown>, options?: { ageFails?: boolean; s3Fails?: boolean }) => {
-      await service({ kind: 'DATABASE', type: 'MARIA_DB' }).backup(backup as any);
-      return runInContainer(dockerExecScript(), options);
-    };
+    const run = (backup: Record<string, unknown>) => runBackup({ kind: 'DATABASE', type: 'MARIA_DB' }, backup);
+    const failAge = () => writeFileSync(process.env.AGE_BINARY, AGE_STUB.replace('FAILS=', 'FAILS=1'));
 
-    it('uploads both archives until the unencrypted copy is switched off', async () => {
-      const result = await run(encrypted);
+    it('uploads both archives, the unencrypted one first, until the unencrypted copy is switched off', async () => {
+      expect(await run(encrypted)).toBeUndefined();
 
-      expect(result.status).toBe(0);
+      expect(mockS3.uploads.map((name) => name.replace(/^.*?\./, ''))).toEqual(['tar.gz', 'tar.gz.age']);
       const files = readdirSync(s3Dir).sort();
-      expect(files.map((name) => name.replace(/^.*?\./, ''))).toEqual(['tar.gz', 'tar.gz.age']);
+      expect(files).toHaveLength(2);
       expect(archiveEntries(join(s3Dir, files[0]))).toHaveLength(1);
       expect(readFileSync(join(s3Dir, files[1]), 'latin1')).toMatch(`ENCRYPTED for ${RECIPIENT}`);
       expect(leftovers()).toEqual([]);
     });
 
     it('uploads only the encrypted archive once the unencrypted copy is off', async () => {
-      const result = await run({ ...encrypted, encryptedOnly: true });
+      expect(await run({ ...encrypted, encryptedOnly: true })).toBeUndefined();
 
-      expect(result.status).toBe(0);
       expect(readdirSync(s3Dir)).toEqual([expect.stringMatching(/\.tar\.gz\.age$/)]);
       expect(leftovers()).toEqual([]);
     });
 
     it('never uploads the unencrypted archive when the encryption fails, keeps it in the container and fails', async () => {
-      const result = await run({ ...encrypted, encryptedOnly: true }, { ageFails: true });
+      failAge();
 
-      expect(result.status).not.toBe(0);
-      expect(result.stdout).toContain('Encryption failed');
+      expect(await run({ ...encrypted, encryptedOnly: true })).toBeDefined();
+      expect(log).toContain('Encryption failed');
       expect(readdirSync(s3Dir)).toEqual([]);
-      expectOnlyTheArchiveKept(result.stdout);
+      expectOnlyTheArchiveKept();
     });
 
     it('keeps only the encrypted archive when its upload fails', async () => {
-      const result = await run({ ...encrypted, encryptedOnly: true }, { s3Fails: true });
+      mockS3.fails = true;
 
-      expect(result.status).not.toBe(0);
+      expect(await run({ ...encrypted, encryptedOnly: true })).toBeDefined();
       expect(leftovers()).toEqual([expect.stringMatching(/\.tar\.gz\.age$/)]);
-      expect(result.stdout).toContain(`Backup not in S3, archive kept: /tmp/${leftovers()[0]}`);
+      expect(log).toContain(`Backup not in S3, archive kept: /tmp/${leftovers()[0]}`);
     });
 
     it('a service backup fails when its upload fails and cleans up otherwise', async () => {
       writeFileSync(join(stubDir, 'pg_dump'), '#!/bin/sh\necho "-- dump"\n', { mode: 0o755 });
       writeFileSync(join(stubDir, 'pg_isready'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
       const directus = service({ kind: 'SERVICE', type: 'DIRECTUS' });
-      directus.backupServiceDatabase(
-        { ...encrypted, encryptedOnly: true } as any,
-        'docker-id',
-        `${containerId}-db`,
-        'postgresql',
-        'live-DIRECTUS',
-      );
-      const script = dockerExecScript();
+      const store = () =>
+        directus.backupServiceDatabase(
+          { ...encrypted, encryptedOnly: true } as any,
+          'docker-id',
+          `${containerId}-db`,
+          'postgresql',
+          'live-DIRECTUS',
+        );
 
-      expect(runInContainer(script).status).toBe(0);
+      await store();
       expect(readdirSync(s3Dir)).toEqual([`${containerId}-db.tar.gz.age`]);
       expect(leftovers()).toEqual([]);
 
-      expect(runInContainer(script, { s3Fails: true }).status).not.toBe(0);
+      mockS3.fails = true;
+      await expect(store()).rejects.toThrow('S3 not reachable');
       expect(leftovers()).toEqual([`${containerId}-db.tar.gz.age`]);
     });
 
     it.each([
       ['postgresql', 'pg_dump', '#!/bin/sh\necho "-- half a dump"\nexit 1\n'],
       ['mongodb', 'mongodump', STUBS.mongodump + 'exit 1\n'],
-    ])('a %s service backup fails and uploads nothing when the dump fails', (dbType, tool, body) => {
+    ])('a %s service backup fails and uploads nothing when the dump fails', async (dbType, tool, body) => {
       writeFileSync(join(stubDir, 'pg_isready'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
       writeFileSync(join(stubDir, tool), body, { mode: 0o755 });
       const directus = service({ kind: 'SERVICE', type: 'DIRECTUS' });
-      directus.backupServiceDatabase(s3Backup as any, 'docker-id', `${containerId}-db`, dbType, 'live-DIRECTUS');
 
-      expect(runInContainer(dockerExecScript()).status).not.toBe(0);
+      await expect(
+        directus.backupServiceDatabase(s3Backup as any, 'docker-id', `${containerId}-db`, dbType, 'live-DIRECTUS'),
+      ).rejects.toThrow('exit code 1');
       expect(readdirSync(s3Dir)).toEqual([]);
       expect(leftovers()).toEqual([]);
     });
@@ -517,5 +608,69 @@ describe('BackupService: restore of a service backup (SEC-141)', () => {
   it('starts the service again when the log cannot be written', async () => {
     const steps = await restore(databaseKey, undefined, undefined, '[database]');
     expect(steps.slice(-3)).toEqual(['swap in db-id', `${id}_cache=1`, `${id}_directus=1`]);
+  });
+});
+
+describe('BackupService: restore of a database or volume (SEC-169)', () => {
+  const id = '691d9888f2e3d6abb0798fb3';
+  let log: string[];
+  let statuses: string[];
+  let steps: string[];
+
+  async function restore(type: string, key: string, download: jest.Mock) {
+    log = [];
+    statuses = [];
+    steps = [];
+    (axios.post as jest.Mock).mockReset();
+    (execa as unknown as jest.Mock).mockReset().mockImplementation(async (_command: string, args: string[]) => {
+      steps.push(args[0] === 'cp' ? `cp to ${args[2]}` : args.join(' '));
+      return { stdout: '' };
+    });
+    (spawn as unknown as jest.Mock).mockReset().mockImplementation((_command: string, args: string[]) => {
+      steps.push('restore script');
+      expect(args.join(' ')).not.toMatch(/aws|apt-get|AWS_/);
+      return { stdout: { on: jest.fn() }, stderr: { on: jest.fn() }, on: jest.fn() };
+    });
+    const service = new BackupService(
+      {} as any,
+      {
+        updateOne: (_query: unknown, update: any) => ({
+          exec: async () => log.push(...(update.$push?.restoreLog.$each ?? [])),
+        }),
+      } as any,
+      {} as any,
+      {} as any,
+      { getId: async () => 'docker-id' } as any,
+      { getProjectByContainer: async () => ({ name: 'Live' }) } as any,
+      {
+        getForce: async () => ({ id, status: 'DEPLOYED', type }),
+        updateForce: async (_id: string, update: any) => statuses.push(update.status),
+      } as any,
+    );
+    (service as any).findForce = async () => [{ id: 'backup-id', path: '/data' }];
+    (service as any).downloadArchive = download;
+    const callback = { callbackUrl: 'https://callback.example.test' };
+    return type === 'CUSTOM' ? service.restoreVolume(id, key, callback) : service.restore(id, key, callback);
+  }
+
+  describe.each([
+    ['MONGO', 'live-MONGO/x.tar.gz'],
+    ['MARIA_DB', 'live-MARIA_DB/x.tar.gz'],
+    ['MARIA_DB', 'live-MARIA_DB/x.sql.gz'],
+    ['CUSTOM', 'live-CUSTOM/x.tar.gz'],
+  ])('%s from %s', (type, key) => {
+    it('puts the archive into the container before the restore script runs', async () => {
+      expect(await restore(type, key, jest.fn())).toBe(true);
+      expect(steps).toEqual([`exec docker-id mkdir -p /tmp/live-${type}`, `cp to docker-id:/tmp/${key}`, 'restore script']);
+      expect(statuses).toEqual(['RESTORING', 'DEPLOYED']);
+    });
+
+    it('ends before it changes anything when the download fails', async () => {
+      await expect(restore(type, key, jest.fn().mockRejectedValue(new Error('NoSuchKey')))).rejects.toThrow('NoSuchKey');
+      expect(steps).toEqual([`exec docker-id mkdir -p /tmp/live-${type}`]);
+      expect(statuses).toEqual(['RESTORING', 'DEPLOYED']);
+      expect(log.at(-1)).toContain('ERROR: Restore failed, nothing was changed');
+      expect(axios.post).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ status: 'FAILED' }));
+    });
   });
 });

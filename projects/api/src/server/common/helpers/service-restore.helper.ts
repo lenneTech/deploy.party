@@ -59,7 +59,7 @@ export function postgresLoadScript(name: string, stamp: string): string {
     `if ! tail -n 20 "$dump" | grep -q '^-- PostgreSQL database dump complete'; then echo 'The database dump is incomplete'; exit 1; fi`,
     `echo 'Loading dump into the new database ${restored}...'`,
     `createdb -T template0 ${restored}`,
-    // The backup installs the newest pg_dump, which can be newer than this server and its psql. Its dump then contains a
+    // Older backups were made with a pg_dump that can be newer than this server and its psql. Such a dump contains a
     // setting and two psql commands that both do not know. Data rows never match: COPY doubles the backslash.
     `if [ -z "$(psql -At -d ${restored} -c "SELECT 1 FROM pg_settings WHERE name = 'transaction_timeout'")" ]; then`,
     `  sed -i -e '1,40{/^SET transaction_timeout = 0;$/d;}' "$dump"`,

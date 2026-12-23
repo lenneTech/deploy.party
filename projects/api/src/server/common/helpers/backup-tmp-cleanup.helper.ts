@@ -15,33 +15,41 @@ export interface BackupTmpFiles {
   encryptedArchive?: string;
 }
 
+function assertPlainTmpPaths(paths: string[]) {
+  for (const path of paths) {
+    if (!PLAIN_TMP_PATH.test(path)) {
+      throw new Error(`Refusing to clean up ${JSON.stringify(path)}: only names directly in /tmp are removed`);
+    }
+  }
+}
+
+/** Removes the staging files after a step of a backup, whether it succeeded or not, and keeps its exit code. */
+export function withStagingCleanup(chain: string, files: BackupTmpFiles): string {
+  assertPlainTmpPaths(files.staging);
+  return files.staging.length ? `${chain}; rc=$?; rm -rf ${files.staging.join(' ')}; exit $rc` : chain;
+}
+
 /**
- * Appends the cleanup of a backup's working files to its shell chain (DEV-4397).
+ * Appends the cleanup of a backup's working files to a shell chain (DEV-4397).
  *
- * A backup runs as one `&&` chain inside the backed-up container (`docker exec <id> sh -c <script>`) and stages its
- * files in /tmp there: the dump or the copy of the folder, then the .tar.gz that goes to S3. Nothing removed them
- * reliably: the file backup had no cleanup at all, the MariaDB backup removed `/tmp/<name>` instead of the dump
- * `/tmp/<name>.sql`, and a failing upload ends the chain before any cleanup at its end. The files stayed until the
- * container restarted, on large sites about 10 GB per night.
+ * A backup runs in steps: a script in the backed-up container (`docker exec <id> sh -c <script>`) stages the dump or the
+ * copy of the folder in /tmp there and packs it into the .tar.gz, then this instance uploads it, see
+ * BackupService.storeArchive. Leftovers would stay until the container restarts, on large sites about 10 GB per night.
  *
- * The cleanup therefore runs after the chain, not inside it:
+ * The cleanup runs last and with the result of all steps (`true` or `false` as the chain):
  * - The staging files are always removed.
- * - The archive is removed once the chain succeeded, that is after `aws s3 cp` and the `aws s3 ls` check.
- * - When the chain failed, a complete archive stays in /tmp and the log says where, so the backup of that night is
+ * - The archive is removed once the backup succeeded, that is after the upload and the check of its size in S3.
+ * - When the backup failed, a complete archive stays in /tmp and the log says where, so the backup of that night is
  *   not lost. An archive that does not read back (packing failed, e.g. on a full disk) is no backup and is removed.
  * - With encryption the encrypted archive takes that place; the unencrypted one stays only if there is no encrypted one.
- * The script exits with the chain's exit code, so a failed backup stays a failed backup.
+ * The script exits with the chain's exit code.
  */
 export function withTmpCleanup(chain: string, files: BackupTmpFiles | undefined): string {
   if (!chain.trim() || !files) {
     return chain;
   }
   const encrypted = files.encryptedArchive;
-  for (const path of [...files.staging, files.archive, ...(encrypted ? [encrypted] : [])]) {
-    if (!PLAIN_TMP_PATH.test(path)) {
-      throw new Error(`Refusing to clean up ${JSON.stringify(path)}: only names directly in /tmp are removed`);
-    }
-  }
+  assertPlainTmpPaths([...files.staging, files.archive, ...(encrypted ? [encrypted] : [])]);
   const archive = files.archive;
   const staging = files.staging.length ? `rm -rf ${files.staging.join(' ')}; ` : '';
   return (
