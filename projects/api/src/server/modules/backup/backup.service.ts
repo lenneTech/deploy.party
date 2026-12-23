@@ -1,5 +1,5 @@
 import {ConfigService, CrudService, getStringIds, ServiceOptions} from '@lenne.tech/nest-server';
-import {Inject, Injectable, OnApplicationBootstrap} from '@nestjs/common';
+import {BadRequestException, Inject, Injectable, OnApplicationBootstrap} from '@nestjs/common';
 import {InjectModel} from '@nestjs/mongoose';
 import {PubSub} from 'graphql-subscriptions';
 import {Model} from 'mongoose';
@@ -11,18 +11,19 @@ import {CronJob} from "cron";
 import {DeleteObjectCommand, paginateListObjectsV2, S3Client} from "@aws-sdk/client-s3";
 import {ProjectService} from "../project/project.service";
 import {DockerService} from "../../common/services/docker.service";
+import {Container} from "../container/container.model";
 import {ContainerService} from "../container/container.service";
 import {ContainerStatus} from "../container/enums/container-status.enum";
 import {DatabaseType} from "../container/enums/database-type.enum";
 import {execa} from "execa";
 import envConfig from "../../../config.env";
 import {ContainerKind} from "../container/enums/container-kind.enum";
-import {Agent} from 'https';
 import axios from "axios";
 import {BackupStatus} from "./enum/backup-status.enum";
 import {BackupType} from "./enum/backup-type.enum";
 import {SERVICE_BACKUP_CONFIGS, SupportedBackupServices} from "./types/service-backup-config.interface";
 import {BackupTmpFiles, withTmpCleanup} from "../../common/helpers/backup-tmp-cleanup.helper";
+import {dockerExecS3, ENCRYPTION_KEY_MISSING, encryptionTmpFiles, isEncryptedKey, parseAgeRecipient, uploadCommands} from "../../common/helpers/backup-encryption.helper";
 
 /**
  * Backup service
@@ -90,6 +91,57 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     ).exec();
   }
 
+  /** Working files of a backup in /tmp of the container, including those of the encryption. */
+  private tmpFiles(backup: Backup, fileName: string, ...staging: string[]): BackupTmpFiles {
+    const archive = `/tmp/${fileName}.tar.gz`;
+    if (!parseAgeRecipient(backup.ageRecipient)) {
+      return {staging, archive};
+    }
+    const encryption = encryptionTmpFiles(fileName);
+    return {staging: [...staging, ...encryption.staging], archive, encryptedArchive: encryption.encryptedArchive};
+  }
+
+  /**
+   * Loads the .env of the container if it is mounted. Usually it is not, the variables come from env_file. Without the
+   * check `export` ran without arguments and printed every variable, passwords included, into the backup log.
+   */
+  private loadContainerEnv(container: Container): string {
+    const file = `${envConfig.projectsDir}/${container.id}/.env`;
+    return `if [ -f ${file} ]; then export $(grep -v '^#' ${file} | xargs); fi`;
+  }
+
+  /** The private key is not on this instance on purpose, so it cannot open encrypted backups. */
+  private assertRestorable(key: string) {
+    if (isEncryptedKey(key)) {
+      throw new BadRequestException(
+        'This backup is encrypted. Decrypt it with your private key first, see "Encrypted backups" in the administration docs.',
+      );
+    }
+  }
+
+  /** Checks the encryption settings as they will be stored: the input, for omitted fields the stored backup. */
+  private checkEncryption(input: BackupInput, stored?: Backup) {
+    let recipient: string | undefined;
+    try {
+      recipient = parseAgeRecipient(input.ageRecipient === undefined ? stored?.ageRecipient : input.ageRecipient);
+    } catch (e) {
+      throw new BadRequestException(e.message);
+    }
+    if (!recipient && (input.encryptedOnly ?? stored?.encryptedOnly)) {
+      throw new BadRequestException(ENCRYPTION_KEY_MISSING);
+    }
+  }
+
+  /** A backup that cannot start is noted in its log; an unhandled rejection would end the API process. */
+  private async runScheduled(backup: Backup) {
+    try {
+      await this.backup(backup);
+    } catch (e) {
+      console.error(`Backup ${backup.id} failed: ${e.message}`);
+      await this.pushLog(getStringIds(backup.id), `Backup failed: ${e.message}`).catch((error) => console.error(error));
+    }
+  }
+
   async onApplicationBootstrap() {
     const backups = await this.findForce({filterQuery: {active: true}}, {populate: ['container']});
 
@@ -99,7 +151,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
         this.schedulerRegistry.addCronJob(backup.id, new CronJob(
           backup.cronExpression,
           () => {
-            this.backup(backup);
+            this.runScheduled(backup);
           },
           null,
           true,
@@ -116,6 +168,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
    * Overwrites create method from CrudService
    */
   override async create(input: BackupCreateInput, serviceOptions?: ServiceOptions): Promise<Backup> {
+    this.checkEncryption(input);
     const result = await this.find({filterQuery: {container: getStringIds(input.container)}});
 
     if (result.length) {
@@ -144,6 +197,9 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
   }
 
   override async update(id: string, input: BackupInput, serviceOptions?: ServiceOptions): Promise<Backup> {
+    if (input.ageRecipient !== undefined || input.encryptedOnly !== undefined) {
+      this.checkEncryption(input, await this.mainDbModel.findById(id).lean<Backup>().exec());
+    }
     const backup = await super.update(id, input, serviceOptions);
 
     let cronjob;
@@ -167,7 +223,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
       this.schedulerRegistry.addCronJob(backup.id, new CronJob(
         backup.cronExpression,
         () => {
-          this.backup(backup);
+          this.runScheduled(backup);
         },
         null,
         true,
@@ -273,49 +329,33 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     let commands = [];
     let tmpFiles: BackupTmpFiles | undefined;
     if (container.type === DatabaseType.MONGO) {
-      tmpFiles = {staging: [`/tmp/${fileName}`], archive: `/tmp/${fileName}.tar.gz`};
+      tmpFiles = this.tmpFiles(backup, fileName, `/tmp/${fileName}`);
       commands = [
         'apt-get update && apt-get install -y --no-install-recommends apt-utils awscli',
-        `aws configure set aws_access_key_id ${backup.key}`,
-        `aws configure set aws_secret_access_key ${backup.secret}`,
-        `aws configure set default.region ${backup.region}`,
-        `aws configure set verify_ssl false`,
         `echo 'Start dumping'`,
         `mongodump --uri="mongodb://localhost:27017" --out="/tmp/${fileName}"`,
         `echo 'Start zipping'`,
         `tar -zcvf /tmp/${fileName}.tar.gz /tmp/${fileName}`,
-        `echo 'Start uploading to S3...'`,
-        `aws s3 cp /tmp/${fileName}.tar.gz s3://${backup.bucket}/${folderName}/${fileName}.tar.gz --region ${backup.region} --endpoint-url ${backup.host} && echo 'S3 upload successful' || (echo 'S3 upload failed' && exit 1)`,
-        `echo 'Verifying S3 upload...'`,
-        `aws s3 ls s3://${backup.bucket}/${folderName}/${fileName}.tar.gz --region ${backup.region} --endpoint-url ${backup.host} && echo 'File verified in S3' || (echo 'File not found in S3 after upload' && exit 1)`,
+        uploadCommands(backup, folderName, fileName),
         `echo 'Finished uploading'`,
         `echo 'Finished'`,
       ];
     } else if (container.type === DatabaseType.MARIA_DB) {
-      tmpFiles = {staging: [`/tmp/${fileName}.sql`], archive: `/tmp/${fileName}.tar.gz`};
+      tmpFiles = this.tmpFiles(backup, fileName, `/tmp/${fileName}.sql`);
       commands = [
         'apt-get update && apt-get install -y --no-install-recommends apt-utils awscli',
-        `aws configure set aws_access_key_id ${backup.key}`,
-        `aws configure set aws_secret_access_key ${backup.secret}`,
-        `aws configure set default.region ${backup.region}`,
-        `aws configure set verify_ssl false`,
-        `export $(grep -v '^#' ${envConfig.projectsDir}/${container.id}/.env | xargs)`,
+        this.loadContainerEnv(container),
         `echo 'Start dumping'`,
         `mariadb-dump --no-tablespaces -r /tmp/${fileName}.sql --add-drop-table --add-drop-database -u $MYSQL_USER -p$MYSQL_PASSWORD $MYSQL_DATABASE`,
         `ls -al /tmp`,
         `cd /tmp && tar -zcvf ${fileName}.tar.gz ${fileName}.sql`,
         `ls -al /tmp`,
-        `echo 'Start uploading to S3...'`,
-        `aws s3 cp /tmp/${fileName}.tar.gz s3://${backup.bucket}/${folderName}/${fileName}.tar.gz --region ${backup.region} --endpoint-url ${backup.host} && echo 'S3 upload successful' || (echo 'S3 upload failed' && exit 1)`,
-        `echo 'Verifying S3 upload...'`,
-        `aws s3 ls s3://${backup.bucket}/${folderName}/${fileName}.tar.gz --region ${backup.region} --endpoint-url ${backup.host} && echo 'File verified in S3' || (echo 'File not found in S3 after upload' && exit 1)`,
+        uploadCommands(backup, folderName, fileName),
         `echo 'Finished'`,
       ];
     }
 
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const {spawn} = require('child_process');
-    const spawnProcess = spawn('docker', ['exec', dockerId, 'sh', '-c', withTmpCleanup(commands.join(' && '), tmpFiles)]);
+    const spawnProcess = dockerExecS3(dockerId, withTmpCleanup(commands.join(' && '), tmpFiles), backup, {ageFor: fileName});
     spawnProcess.stdout.on('data', async (data) => {
       if (data.toString()) {
         const lines = data.toString().split('\n');
@@ -349,7 +389,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
 
         try {
           await axios.post(additionalInfos.callbackUrl, {
-            status: BackupStatus.SUCCEEDED,
+            status: code === 0 ? BackupStatus.SUCCEEDED : BackupStatus.FAILED,
             duration: endTime - startTime,
             size: lastBackup?.size || undefined,
             name: lastBackup?.label || undefined,
@@ -443,6 +483,8 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
 
   async backupServiceDatabase(backup: Backup, dockerId: string, fileName: string, dbType: string, folderName: string) {
     let commands = [];
+    // A failed dump must not reach S3 as a backup. The chain itself goes on, so the cleanup at its end still runs.
+    const dumpOk = `if [ -n "$dump_failed" ]; then rm -f /tmp/${fileName}.tar.gz; echo 'ERROR: database dump failed, nothing uploaded'; false; fi`;
 
     switch (dbType) {
       case 'postgresql':
@@ -461,50 +503,27 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
           'if which apt-get > /dev/null; then echo "Installing via apt-get" && apt-get update && apt-get install -y --no-install-recommends apt-utils awscli postgresql-client; elif which apk > /dev/null; then echo "Installing via apk" && apk add --no-cache aws-cli postgresql-client; else echo "No package manager found, checking if tools are pre-installed"; fi',
           `which pg_dump && echo "pg_dump is now available" || (echo "ERROR: postgresql-client installation failed" && exit 1)`,
           `which aws && echo "aws-cli is now available" || (echo "ERROR: aws-cli installation failed" && exit 1)`,
-          `echo "Configuring AWS..."`,
-          `aws configure set aws_access_key_id ${backup.key}`,
-          `aws configure set aws_secret_access_key ${backup.secret}`,
-          `aws configure set default.region ${backup.region}`,
-          `aws configure set verify_ssl false`,
           `echo 'Testing PostgreSQL connection...'`,
           `PGPASSWORD=$POSTGRES_PASSWORD pg_isready -h localhost -U $POSTGRES_USER -d $POSTGRES_DB && echo "PostgreSQL connection OK" || echo "WARNING: PostgreSQL connection test failed"`,
           `echo 'Starting PostgreSQL dump...'`,
-          `PGPASSWORD=$POSTGRES_PASSWORD pg_dump -h localhost -U $POSTGRES_USER -d $POSTGRES_DB > /tmp/${fileName}.sql`,
+          `PGPASSWORD=$POSTGRES_PASSWORD pg_dump -h localhost -U $POSTGRES_USER -d $POSTGRES_DB > /tmp/${fileName}.sql || dump_failed=1`,
           `ls -la /tmp/${fileName}.sql && echo "PostgreSQL dump created successfully" || echo "ERROR: PostgreSQL dump failed"`,
           `echo 'Start zipping'`,
           `tar -zcvf /tmp/${fileName}.tar.gz /tmp/${fileName}.sql`,
           `ls -la /tmp/${fileName}.tar.gz && echo "Archive created successfully" || echo "ERROR: Archive creation failed"`,
-          `echo 'Testing AWS configuration...'`,
-          `aws configure list`,
           `echo 'Testing S3 access...'`,
           `aws s3 ls s3://${backup.bucket}/ --region ${backup.region} --endpoint-url ${backup.host} | head -5`,
-          `echo 'Start uploading to S3...'`,
-          `aws s3 cp /tmp/${fileName}.tar.gz s3://${backup.bucket}/${folderName}/${fileName}.tar.gz --region ${backup.region} --endpoint-url ${backup.host} && echo 'S3 upload successful' || (echo 'S3 upload failed' && exit 1)`,
-          `echo 'Verifying S3 upload...'`,
-          `aws s3 ls s3://${backup.bucket}/${folderName}/${fileName}.tar.gz --region ${backup.region} --endpoint-url ${backup.host} && echo 'File verified in S3' || (echo 'File not found in S3 after upload' && exit 1)`,
-          `echo 'Finished uploading'`,
-          `rm -rf /tmp/${fileName}.sql && rm -rf /tmp/${fileName}.tar.gz`,
-          `echo 'Finished PostgreSQL backup'`,
+          `${dumpOk} && ${uploadCommands(backup, folderName, fileName)} && echo 'Finished PostgreSQL backup'`,
         ];
         break;
       case 'mongodb':
         commands = [
           'apt-get update && apt-get install -y --no-install-recommends apt-utils awscli',
-          `aws configure set aws_access_key_id ${backup.key}`,
-          `aws configure set aws_secret_access_key ${backup.secret}`,
-          `aws configure set default.region ${backup.region}`,
-          `aws configure set verify_ssl false`,
           `echo 'Start dumping'`,
-          `mongodump --uri="mongodb://localhost:27017" --out="/tmp/${fileName}"`,
+          `mongodump --uri="mongodb://localhost:27017" --out="/tmp/${fileName}" || dump_failed=1`,
           `echo 'Start zipping'`,
           `tar -zcvf /tmp/${fileName}.tar.gz /tmp/${fileName}`,
-          `echo 'Start uploading to S3...'`,
-          `aws s3 cp /tmp/${fileName}.tar.gz s3://${backup.bucket}/${folderName}/${fileName}.tar.gz --region ${backup.region} --endpoint-url ${backup.host} && echo 'S3 upload successful' || (echo 'S3 upload failed' && exit 1)`,
-          `echo 'Verifying S3 upload...'`,
-          `aws s3 ls s3://${backup.bucket}/${folderName}/${fileName}.tar.gz --region ${backup.region} --endpoint-url ${backup.host} && echo 'File verified in S3' || (echo 'File not found in S3 after upload' && exit 1)`,
-          `echo 'Finished uploading'`,
-          `rm -rf /tmp/${fileName} && rm -rf /tmp/${fileName}.tar.gz`,
-          `echo 'Finished'`,
+          `${dumpOk} && ${uploadCommands(backup, folderName, fileName)} && echo 'Finished'`,
         ];
         break;
       default:
@@ -513,10 +532,9 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     }
 
     return new Promise((resolve, reject) => {
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
-      const {spawn} = require('child_process');
-      // Use semicolons to continue even if individual commands fail - for debugging
-      const spawnProcess = spawn('docker', ['exec', '-u', 'root', dockerId, 'sh', '-c', commands.join(' ; ')]);
+      // Semicolons: earlier steps may fail (debugging). The upload is the last step and decides about success.
+      const script = withTmpCleanup(commands.join(' ; '), this.tmpFiles(backup, fileName, `/tmp/${fileName}`, `/tmp/${fileName}.sql`));
+      const spawnProcess = dockerExecS3(dockerId, script, backup, {ageFor: fileName, asRoot: true});
 
       spawnProcess.stdout.on('data', async (data) => {
         if (data.toString()) {
@@ -557,28 +575,18 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
       `echo "Starting volume backup for ${path} as root user"`,
       `whoami`,
       'which apt-get > /dev/null && apt-get update && apt-get install -y --no-install-recommends apt-utils awscli || (which apk > /dev/null && apk add --no-cache aws-cli) || echo "Package manager not found, assuming aws-cli is pre-installed"',
-      `aws configure set aws_access_key_id ${backup.key}`,
-      `aws configure set aws_secret_access_key ${backup.secret}`,
-      `aws configure set default.region ${backup.region}`,
-      `aws configure set verify_ssl false`,
       `echo "Creating files dump for ${path}"`,
       `cp ${path} /tmp/${fileName} -r`,
       `cd /tmp`,
       `tar -czvf ${fileName}.tar.gz ${fileName} 1>/dev/null 2>&1`,
       `echo "Completed files dump at /tmp/${fileName}.tar.gz"`,
-      `echo 'Start uploading to S3...'`,
-      `aws s3 cp /tmp/${fileName}.tar.gz s3://${backup.bucket}/${folderName}/${fileName}.tar.gz --region ${backup.region} --endpoint-url ${backup.host} && echo 'S3 upload successful' || (echo 'S3 upload failed' && exit 1)`,
-      `echo 'Verifying S3 upload...'`,
-      `aws s3 ls s3://${backup.bucket}/${folderName}/${fileName}.tar.gz --region ${backup.region} --endpoint-url ${backup.host} && echo 'File verified in S3' || (echo 'File not found in S3 after upload' && exit 1)`,
-      `rm -rf /tmp/${fileName} && rm -rf /tmp/${fileName}.tar.gz`,
-      `echo 'Finished volume backup for ${path}'`,
+      `${uploadCommands(backup, folderName, fileName)} && echo 'Finished volume backup for ${path}'`,
     ];
 
     return new Promise((resolve, reject) => {
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
-      const {spawn} = require('child_process');
-      // Use semicolons to continue even if individual commands fail - for debugging
-      const spawnProcess = spawn('docker', ['exec', '-u', 'root', dockerId, 'sh', '-c', commands.join(' ; ')]);
+      // Semicolons: earlier steps may fail (debugging). The upload is the last step and decides about success.
+      const script = withTmpCleanup(commands.join(' ; '), this.tmpFiles(backup, fileName, `/tmp/${fileName}`));
+      const spawnProcess = dockerExecS3(dockerId, script, backup, {ageFor: fileName, asRoot: true});
 
       spawnProcess.stdout.on('data', async (data) => {
         if (data.toString()) {
@@ -634,25 +642,16 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     }
 
     const commands = [
-      `aws configure set aws_access_key_id ${backup.key}`,
-      `aws configure set aws_secret_access_key ${backup.secret}`,
-      `aws configure set default.region ${backup.region}`,
-      `aws configure set verify_ssl false`,
       `echo "Creating files dump"`,
       `cp ${backup.path} /tmp/${fileName} -r`,
       `cd /tmp`,
       `tar -czvf ${fileName}.tar.gz ${fileName} 1>/dev/null 2>&1`,
       `echo "Completed files dump at /tmp/${fileName}.tar.gz"`,
-      `echo 'Start uploading to S3...'`,
-      `aws s3 cp /tmp/${fileName}.tar.gz s3://${backup.bucket}/${folderName}/${fileName}.tar.gz --region ${backup.region} --endpoint-url ${backup.host} && echo 'S3 upload successful' || (echo 'S3 upload failed' && exit 1)`,
-      `echo 'Verifying S3 upload...'`,
-      `aws s3 ls s3://${backup.bucket}/${folderName}/${fileName}.tar.gz --region ${backup.region} --endpoint-url ${backup.host} && echo 'File verified in S3' || (echo 'File not found in S3 after upload' && exit 1)`,
+      uploadCommands(backup, folderName, fileName),
     ];
 
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const {spawn} = require('child_process');
-    const script = withTmpCleanup(commands.join(' && '), {staging: [`/tmp/${fileName}`], archive: `/tmp/${fileName}.tar.gz`});
-    const spawnProcess = spawn('docker', ['exec', dockerId, 'sh', '-c', script]);
+    const script = withTmpCleanup(commands.join(' && '), this.tmpFiles(backup, fileName, `/tmp/${fileName}`));
+    const spawnProcess = dockerExecS3(dockerId, script, backup, {ageFor: fileName});
     spawnProcess.stdout.on('data', async (data) => {
       if (data.toString()) {
         const lines = data.toString().split('\n');
@@ -666,6 +665,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
   }
 
   async restore(containerId: string, key: string, additionalInfos?: {callbackUrl?: string}) {
+    this.assertRestorable(key);
     console.debug(`Restore for ${containerId} started at ${new Date().toISOString()}`);
     const container = await this.containerService.getForce(containerId);
     const startTime = new Date().getTime();
@@ -734,10 +734,6 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     if (container.type === DatabaseType.MONGO) {
       const commands = [
         'apt-get update && apt-get install -y --no-install-recommends apt-utils awscli',
-        `aws configure set aws_access_key_id ${backup.key}`,
-        `aws configure set aws_secret_access_key ${backup.secret}`,
-        `aws configure set default.region ${backup.region}`,
-        `aws configure set verify_ssl false`,
         `aws s3 cp s3://${backup.bucket}/${key} /tmp/${key} --region ${backup.region} --endpoint-url ${backup.host} --only-show-errors`,
         `tar -xvf /tmp/${key}`,
         `mongorestore --drop --uri="mongodb://localhost:27017" /tmp/${key.replace(`${folderName}/`, '').replace('.tar.gz', '')}`,
@@ -747,9 +743,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
         `echo 'Finished'`,
       ];
 
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
-      const {spawn} = require('child_process');
-      const spawnProcess = spawn('docker', ['exec', dockerId, 'sh', '-c', commands.join(' && ')]);
+      const spawnProcess = dockerExecS3(dockerId, commands.join(' && '), backup);
       spawnProcess.stdout.on('data', (data) => {
         if (data.toString()) {
           const lines = data.toString().split('\n');
@@ -764,11 +758,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
         const file = `${key.replace(`${folderName}/`, '').replace('.sql.gz', '')}`;
         commands = [
           'apt-get update && apt-get install -y --no-install-recommends apt-utils awscli',
-          `aws configure set aws_access_key_id ${backup.key}`,
-          `aws configure set aws_secret_access_key ${backup.secret}`,
-          `aws configure set default.region ${backup.region}`,
-          `aws configure set verify_ssl false`,
-          `export $(grep -v '^#' ${envConfig.projectsDir}/${container.id}/.env | xargs)`,
+          this.loadContainerEnv(container),
           `aws s3 cp s3://${backup.bucket}/${key} /tmp/${key} --region ${backup.region} --endpoint-url ${backup.host} --only-show-errors`,
           `zcat /tmp/${key} > /tmp/${folderName}/${file}.sql`,
           `ls -al /tmp/${folderName}`,
@@ -784,11 +774,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
         const file = `${key.replace(`${folderName}/`, '').replace('.sql', '')}`;
         commands = [
           'apt-get update && apt-get install -y --no-install-recommends apt-utils awscli',
-          `aws configure set aws_access_key_id ${backup.key}`,
-          `aws configure set aws_secret_access_key ${backup.secret}`,
-          `aws configure set default.region ${backup.region}`,
-          `aws configure set verify_ssl false`,
-          `export $(grep -v '^#' ${envConfig.projectsDir}/${container.id}/.env | xargs)`,
+          this.loadContainerEnv(container),
           `aws s3 cp s3://${backup.bucket}/${key} /tmp/${key} --region ${backup.region} --endpoint-url ${backup.host} --only-show-errors`,
           `cp /tmp/${key} /tmp/${folderName}/${file}.sql`,
           `ls -al /tmp/${folderName}`,
@@ -804,11 +790,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
         const file = `${key.replace(`${folderName}/`, '').replace('.tar.gz', '')}`;
         commands = [
           'apt-get update && apt-get install -y --no-install-recommends apt-utils awscli',
-          `aws configure set aws_access_key_id ${backup.key}`,
-          `aws configure set aws_secret_access_key ${backup.secret}`,
-          `aws configure set default.region ${backup.region}`,
-          `aws configure set verify_ssl false`,
-          `export $(grep -v '^#' ${envConfig.projectsDir}/${container.id}/.env | xargs)`,
+          this.loadContainerEnv(container),
           `aws s3 cp s3://${backup.bucket}/${key} /tmp/${key} --region ${backup.region} --endpoint-url ${backup.host} --only-show-errors`,
           `tar -xvf /tmp/${key}`,
           `tar -xvf /tmp/${folderName}/${file}.tar.gz -C /tmp/${folderName}`,
@@ -824,9 +806,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
         ];
       }
 
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
-      const {spawn} = require('child_process');
-      const spawnProcess = spawn('docker', ['exec', dockerId, 'sh', '-c', commands.join(' && ')]);
+      const spawnProcess = dockerExecS3(dockerId, commands.join(' && '), backup);
       spawnProcess.stdout.on('data', (data) => {
         if (data.toString()) {
           const lines = data.toString().split('\n');
@@ -863,6 +843,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
   }
 
   async restoreVolume(containerId: string, key: string, additionalInfos?: {callbackUrl?: string}) {
+    this.assertRestorable(key);
     const container = await this.containerService.getForce(containerId);
     const startTime = new Date().getTime();
     if (!container || container.status !== ContainerStatus.DEPLOYED) {
@@ -940,10 +921,6 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
 
     const commands = [
       'echo "Start restore and configure awscli"',
-      `aws configure set aws_access_key_id ${backup.key}`,
-      `aws configure set aws_secret_access_key ${backup.secret}`,
-      `aws configure set default.region ${backup.region}`,
-      `aws configure set verify_ssl false`,
       `echo "Start download files dump at ${new Date().toISOString()}"`,
       `aws s3 cp s3://${backup.bucket}/${key} /tmp/${key} --region ${backup.region} --endpoint-url ${backup.host} --only-show-errors`,
       `echo "Finished download files dump at ${new Date().toISOString()}"`,
@@ -958,9 +935,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
       `echo 'Finished'`,
     ];
 
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const {spawn} = require('child_process');
-    const spawnProcess = spawn('docker', ['exec', dockerId, 'sh', '-c', commands.join(' && ')]);
+    const spawnProcess = dockerExecS3(dockerId, commands.join(' && '), backup);
     spawnProcess.stdout.on('data', (data) => {
       if (data.toString()) {
         const lines = data.toString().split('\n');
@@ -1102,10 +1077,6 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
           `echo "Starting PostgreSQL restore as root user"`,
           `whoami`,
           'if which apt-get > /dev/null; then echo "Installing via apt-get" && apt-get update && apt-get install -y --no-install-recommends apt-utils awscli postgresql-client; elif which apk > /dev/null; then echo "Installing via apk" && apk add --no-cache aws-cli postgresql-client; else echo "No package manager found, checking if tools are pre-installed"; fi',
-          `aws configure set aws_access_key_id ${backup.key}`,
-          `aws configure set aws_secret_access_key ${backup.secret}`,
-          `aws configure set default.region ${backup.region}`,
-          `aws configure set verify_ssl false`,
           `echo 'Downloading backup from S3...'`,
           `aws s3 cp s3://${backup.bucket}/${s3Key} /tmp/${fileName}.tar.gz --region ${backup.region} --endpoint-url ${backup.host}`,
           `echo 'Extracting backup...'`,
@@ -1128,10 +1099,6 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
       case 'mongodb':
         commands = [
           'apt-get update && apt-get install -y --no-install-recommends apt-utils awscli',
-          `aws configure set aws_access_key_id ${backup.key}`,
-          `aws configure set aws_secret_access_key ${backup.secret}`,
-          `aws configure set default.region ${backup.region}`,
-          `aws configure set verify_ssl false`,
           `aws s3 cp s3://${backup.bucket}/${s3Key} /tmp/${fileName}.tar.gz --region ${backup.region} --endpoint-url ${backup.host}`,
           `tar -xvf /tmp/${fileName}.tar.gz`,
           `mongorestore --drop --uri="mongodb://localhost:27017" /tmp/${fileName}`,
@@ -1145,9 +1112,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     }
 
     return new Promise((resolve, reject) => {
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
-      const {spawn} = require('child_process');
-      const spawnProcess = spawn('docker', ['exec', '-u', 'root', dockerId, 'sh', '-c', commands.join(' ; ')]);
+      const spawnProcess = dockerExecS3(dockerId, commands.join(' ; '), backup, {asRoot: true});
 
       spawnProcess.stdout.on('data', async (data) => {
         if (data.toString()) {
@@ -1188,10 +1153,6 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
       `echo "Starting volume restore for ${path} as root user"`,
       `whoami`,
       'which apt-get > /dev/null && apt-get update && apt-get install -y --no-install-recommends apt-utils awscli || (which apk > /dev/null && apk add --no-cache aws-cli) || echo "Package manager not found, assuming aws-cli is pre-installed"',
-      `aws configure set aws_access_key_id ${backup.key}`,
-      `aws configure set aws_secret_access_key ${backup.secret}`,
-      `aws configure set default.region ${backup.region}`,
-      `aws configure set verify_ssl false`,
       `echo 'Downloading backup from S3...'`,
       `aws s3 cp s3://${backup.bucket}/${s3Key} /tmp/${fileName}.tar.gz --region ${backup.region} --endpoint-url ${backup.host}`,
       `echo 'Extracting backup...'`,
@@ -1205,9 +1166,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     ];
 
     return new Promise((resolve, reject) => {
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
-      const {spawn} = require('child_process');
-      const spawnProcess = spawn('docker', ['exec', '-u', 'root', dockerId, 'sh', '-c', commands.join(' ; ')]);
+      const spawnProcess = dockerExecS3(dockerId, commands.join(' ; '), backup, {asRoot: true});
 
       spawnProcess.stdout.on('data', async (data) => {
         if (data.toString()) {
@@ -1299,8 +1258,8 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     }
   }
 
-  async listBackups(containerId: string, serviceOptions?: ServiceOptions): Promise<{ label: string, key: string; size?: number }[]> {
-    let files: { label: string, key: string }[] = [];
+  async listBackups(containerId: string, serviceOptions?: ServiceOptions): Promise<{ encrypted: boolean; label: string, key: string; size?: number }[]> {
+    let files: { encrypted: boolean; label: string, key: string }[] = [];
     const result = await this.find({filterQuery: {container: getStringIds(containerId)}}, serviceOptions);
 
     if (!result.length) {
@@ -1327,7 +1286,6 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
         secretAccessKey: backup.secret,
       },
       forcePathStyle: true,
-      requestHandler: new Agent({ rejectUnauthorized: false }),
     } as any);
 
     // Read the object.
@@ -1351,8 +1309,10 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
       }
 
       files = [...files, ...objects.map((object) => {
+        const encrypted = isEncryptedKey(object.Key);
         return {
-          label: object.Key.replace(folderName, '').replace(`${containerId}-`, `${container.name} - `).replace('.tar.gz', ''),
+          encrypted,
+          label: object.Key.replace(folderName, '').replace(`${containerId}-`, `${container.name} - `).replace(/\.tar\.gz(\.age)?/, '') + (encrypted ? ' (encrypted)' : ''),
           key: object.Key,
           size: object.Size, // in bytes
         }
@@ -1398,7 +1358,6 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
         secretAccessKey: backup.secret,
       },
       forcePathStyle: true,
-      requestHandler: new Agent({ rejectUnauthorized: false }),
     } as any);
 
     console.debug(`Deleting backup ${key} in S3`);

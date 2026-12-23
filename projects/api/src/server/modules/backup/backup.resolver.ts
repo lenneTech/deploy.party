@@ -97,7 +97,7 @@ export class BackupResolver {
   async listBackups(
     @GraphQLServiceOptions() serviceOptions: ServiceOptions,
     @Args('containerId') containerId: string,
-  ): Promise<{label: string; key: string}[]> {
+  ): Promise<S3BackupListOutput[]> {
     return await this.backupService.listBackups(containerId, serviceOptions);
   }
 

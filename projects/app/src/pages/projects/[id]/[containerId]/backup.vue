@@ -55,8 +55,11 @@ const backup = computed<Backup>(() => data.value);
 const container = computed<Container>(() => containerData.value);
 const selectedBackup = ref(undefined);
 const inputFile = ref<HTMLElement>();
-const backupOptions = ref<{ label: string; value: string }[]>([]);
+const backupOptions = ref<{ encrypted: boolean; label: string; value: string }[]>([]);
 const loading = ref(false);
+const isEncryptedSelected = computed<boolean>(
+  () => !!backupOptions.value.find((option) => option.value === selectedBackup.value)?.encrypted,
+);
 
 // Determine the appropriate backup type based on container type
 const defaultBackupType = computed(() => {
@@ -113,6 +116,13 @@ const showTypeSelection = computed(() => {
 const formSchema = toTypedSchema(
   object({
     active: boolean(),
+    ageRecipient: string()
+      .nullable()
+      .trim()
+      .matches(/^age1pq1[0-9a-z]+$/, {
+        excludeEmptyString: true,
+        message: 'Public key of "age-keygen -pq" expected (age1pq1…)',
+      }),
     bucket: string()
       .nullable()
       .when('active', {
@@ -125,6 +135,7 @@ const formSchema = toTypedSchema(
         is: true,
         then: (schema) => schema.required(),
       }),
+    encryptedOnly: boolean().nullable(),
     host: string()
       .nullable()
       .when('active', {
@@ -163,6 +174,7 @@ const {
 } = useForm({
   initialValues: {
     ...backup.value,
+    encryptedOnly: !!backup.value?.encryptedOnly,
     type: backup.value?.type || defaultBackupType.value,
   },
   validationSchema: formSchema,
@@ -188,6 +200,7 @@ watch(
     resetForm({
       values: {
         ...backup.value,
+        encryptedOnly: !!backup.value?.encryptedOnly,
         type: backup.value?.type || defaultBackupType.value,
       },
     });
@@ -202,6 +215,7 @@ watch(
       if (data) {
         backupOptions.value = data.map((backup) => {
           return {
+            encrypted: backup.encrypted,
             label: backup.label,
             value: backup.key,
           };
@@ -385,7 +399,7 @@ async function uploadBackup(e: any) {
             v-if="backupOptions?.length"
             class="mb-2"
             variant="outline"
-            :disabled="loading"
+            :disabled="loading || isEncryptedSelected"
             @click="handleRestore()"
           >
             Restore
@@ -404,6 +418,11 @@ async function uploadBackup(e: any) {
           </BaseButton>
         </div>
       </div>
+
+      <p v-if="isEncryptedSelected" class="pt-4 text-sm text-foreground" role="status">
+        This backup is encrypted and cannot be restored from here. Decrypt it with your private key first, see
+        “Encrypted backups” in the administration docs.
+      </p>
 
       <form novalidate @submit.prevent="null">
         <div class="space-y-8 border-b border-border pb-12 sm:space-y-0 sm:divide-y sm:divide-white/10 sm:pb-0">
@@ -489,6 +508,30 @@ async function uploadBackup(e: any) {
             <template #default>
               <div class="flex items-center w-full">
                 <FormInput name="bucket" class="w-full mx-auto max-w-2xl" type="text" />
+              </div>
+            </template>
+          </FormRow>
+          <FormRow>
+            <template #label> Encryption key </template>
+            <template #help>
+              Public key created with "age-keygen -pq". Archives are encrypted with it before the upload. Keep the
+              private key somewhere else, without it encrypted backups are lost. Empty: no encryption.
+            </template>
+            <template #default>
+              <div class="flex items-center w-full">
+                <FormTextarea name="ageRecipient" class="w-full mx-auto max-w-2xl" placeholder="age1pq1…" :rows="4" />
+              </div>
+            </template>
+          </FormRow>
+          <FormRow v-if="values?.ageRecipient || values?.encryptedOnly">
+            <template #label> Encrypted copy only </template>
+            <template #help>
+              Off: the unencrypted archive is uploaded as well. Switch this on only after a test restore from an
+              encrypted one.
+            </template>
+            <template #default>
+              <div class="flex items-center w-full">
+                <FormToggle name="encryptedOnly" class="mx-auto" />
               </div>
             </template>
           </FormRow>

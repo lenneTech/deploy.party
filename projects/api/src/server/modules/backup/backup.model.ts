@@ -144,6 +144,30 @@ export class Backup extends PersistenceModel {
   })
   @Prop({ default: BackupType.VOLUME })
   type: BackupType = undefined;
+
+  /**
+   * Public key (age-keygen -pq) the archives are encrypted with before the upload. The private key never belongs here.
+   */
+  @Restricted(RoleEnum.S_EVERYONE)
+  @Field(() => String, {
+    description: 'Public key (age-keygen -pq) the backups are encrypted with before the upload, empty for no encryption',
+    nullable: true,
+  })
+  @Prop()
+  ageRecipient: string = undefined;
+
+  /**
+   * Upload only the encrypted archive. Off (default): the unencrypted one is uploaded as well, until a test restore from
+   * an encrypted archive has worked.
+   */
+  @Restricted(RoleEnum.S_EVERYONE)
+  @Field(() => Boolean, {
+    description: 'Upload only the encrypted archive. Off: the unencrypted one is uploaded as well',
+    nullable: true,
+  })
+  @Prop({ default: false })
+  encryptedOnly: boolean = undefined;
+
   // ===================================================================================================================
   // Methods
   // ===================================================================================================================

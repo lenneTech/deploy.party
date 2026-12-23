@@ -109,6 +109,8 @@ export interface AuthSignUpInput {
 export interface Backup {
   /** Active of Backup */
   active: Scalars['Boolean']['output'];
+  /** Public key (age-keygen -pq) the backups are encrypted with before the upload, empty for no encryption */
+  ageRecipient?: Maybe<Scalars['String']['output']>;
   /** Bucket of Backup */
   bucket?: Maybe<Scalars['String']['output']>;
   /** Container of Backup */
@@ -119,6 +121,8 @@ export interface Backup {
   createdBy?: Maybe<User>;
   /** CronExpression of Backup */
   cronExpression?: Maybe<Scalars['String']['output']>;
+  /** Upload only the encrypted archive. Off: the unencrypted one is uploaded as well */
+  encryptedOnly?: Maybe<Scalars['Boolean']['output']>;
   /** Host of Backup */
   host?: Maybe<Scalars['String']['output']>;
   /** ID of the persistence object */
@@ -151,12 +155,16 @@ export interface Backup {
 export interface BackupCreateInput {
   /** Active of Backup */
   active: Scalars['Boolean']['input'];
+  /** Public key (age-keygen -pq) the backups are encrypted with before the upload, empty for no encryption */
+  ageRecipient?: InputMaybe<Scalars['String']['input']>;
   /** Bucket of Backup */
   bucket?: InputMaybe<Scalars['String']['input']>;
   /** Container for Backup */
   container: Scalars['String']['input'];
   /** CronExpression of Backup */
   cronExpression?: InputMaybe<Scalars['String']['input']>;
+  /** Upload only the encrypted archive. Off: the unencrypted one is uploaded as well */
+  encryptedOnly?: InputMaybe<Scalars['Boolean']['input']>;
   /** Host of Backup */
   host?: InputMaybe<Scalars['String']['input']>;
   /** Key of Backup */
@@ -183,10 +191,14 @@ export interface BackupCreateInput {
 export interface BackupInput {
   /** Active of Backup */
   active?: InputMaybe<Scalars['Boolean']['input']>;
+  /** Public key (age-keygen -pq) the backups are encrypted with before the upload, empty for no encryption */
+  ageRecipient?: InputMaybe<Scalars['String']['input']>;
   /** Bucket of Backup */
   bucket?: InputMaybe<Scalars['String']['input']>;
   /** CronExpression of Backup */
   cronExpression?: InputMaybe<Scalars['String']['input']>;
+  /** Upload only the encrypted archive. Off: the unencrypted one is uploaded as well */
+  encryptedOnly?: InputMaybe<Scalars['Boolean']['input']>;
   /** Host of Backup */
   host?: InputMaybe<Scalars['String']['input']>;
   /** Key of Backup */
@@ -1633,6 +1645,8 @@ export interface RegistryInput {
 
 /** Result of find and count Backups */
 export interface S3BackupListOutput {
+  /** Encrypted with the encryption key of the backup, not restorable from here */
+  encrypted: Scalars['Boolean']['output'];
   /** Key of Backup */
   key: Scalars['String']['output'];
   /** Label of Backup */

@@ -13,6 +13,20 @@ RUN apk update && apk add --no-cache \
     sed \
     curl
 
+# age encrypts backups before the upload (hybrid keys need 1.3 or newer). The static binary is passed to the backed-up
+# container, so it must not come from the package manager. To update: version and the digests of the GitHub release.
+ARG AGE_VERSION=1.4.0
+RUN case "$(apk --print-arch)" in \
+      x86_64) ARCH=amd64; SHA=63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd ;; \
+      aarch64) ARCH=arm64; SHA=2d6f8a8c3eb30f365103993601a71fce71e57eeccf6a4c43c42192f899eab436 ;; \
+      *) echo "No age binary for $(apk --print-arch)"; exit 1 ;; \
+    esac \
+    && curl -fsSLo /tmp/age.tar.gz "https://github.com/FiloSottile/age/releases/download/v${AGE_VERSION}/age-v${AGE_VERSION}-linux-${ARCH}.tar.gz" \
+    && echo "${SHA}  /tmp/age.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/age.tar.gz -C /usr/local/bin --strip-components=1 age/age \
+    && chown root:root /usr/local/bin/age \
+    && rm /tmp/age.tar.gz
+
 ENV TZ=Europe/Berlin
 
 WORKDIR /var/www/api
