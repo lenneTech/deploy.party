@@ -1,3 +1,10 @@
+## [2.24.1](https://github.com/lenneTech/deploy.party/compare/v2.24.0...v2.24.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **backup:** restore Directus backups without losing the database ([#22](https://github.com/lenneTech/deploy.party/issues/22)) ([1ee858d](https://github.com/lenneTech/deploy.party/commit/1ee858d5d51359fc67174f02cbd5a72a71728cfb))
+
 # [2.24.0](https://github.com/lenneTech/deploy.party/compare/v2.23.2...v2.24.0) (2026-12-23)
 
 
