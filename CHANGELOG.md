@@ -1,3 +1,10 @@
+# [2.24.0](https://github.com/lenneTech/deploy.party/compare/v2.23.2...v2.24.0) (2026-12-23)
+
+
+### Features
+
+* **backup:** encrypt backups before the upload ([#21](https://github.com/lenneTech/deploy.party/issues/21)) ([ad07e13](https://github.com/lenneTech/deploy.party/commit/ad07e1344ec519683987b9f444d96a799fd91c6c))
+
 ## [2.23.2](https://github.com/lenneTech/deploy.party/compare/v2.23.1...v2.23.2) (2026-12-23)
 
 
