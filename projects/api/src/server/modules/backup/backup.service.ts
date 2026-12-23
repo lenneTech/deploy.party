@@ -483,6 +483,8 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
 
   async backupServiceDatabase(backup: Backup, dockerId: string, fileName: string, dbType: string, folderName: string) {
     let commands = [];
+    // A failed dump must not reach S3 as a backup. The chain itself goes on, so the cleanup at its end still runs.
+    const dumpOk = `if [ -n "$dump_failed" ]; then rm -f /tmp/${fileName}.tar.gz; echo 'ERROR: database dump failed, nothing uploaded'; false; fi`;
 
     switch (dbType) {
       case 'postgresql':
@@ -504,24 +506,24 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
           `echo 'Testing PostgreSQL connection...'`,
           `PGPASSWORD=$POSTGRES_PASSWORD pg_isready -h localhost -U $POSTGRES_USER -d $POSTGRES_DB && echo "PostgreSQL connection OK" || echo "WARNING: PostgreSQL connection test failed"`,
           `echo 'Starting PostgreSQL dump...'`,
-          `PGPASSWORD=$POSTGRES_PASSWORD pg_dump -h localhost -U $POSTGRES_USER -d $POSTGRES_DB > /tmp/${fileName}.sql`,
+          `PGPASSWORD=$POSTGRES_PASSWORD pg_dump -h localhost -U $POSTGRES_USER -d $POSTGRES_DB > /tmp/${fileName}.sql || dump_failed=1`,
           `ls -la /tmp/${fileName}.sql && echo "PostgreSQL dump created successfully" || echo "ERROR: PostgreSQL dump failed"`,
           `echo 'Start zipping'`,
           `tar -zcvf /tmp/${fileName}.tar.gz /tmp/${fileName}.sql`,
           `ls -la /tmp/${fileName}.tar.gz && echo "Archive created successfully" || echo "ERROR: Archive creation failed"`,
           `echo 'Testing S3 access...'`,
           `aws s3 ls s3://${backup.bucket}/ --region ${backup.region} --endpoint-url ${backup.host} | head -5`,
-          `${uploadCommands(backup, folderName, fileName)} && echo 'Finished PostgreSQL backup'`,
+          `${dumpOk} && ${uploadCommands(backup, folderName, fileName)} && echo 'Finished PostgreSQL backup'`,
         ];
         break;
       case 'mongodb':
         commands = [
           'apt-get update && apt-get install -y --no-install-recommends apt-utils awscli',
           `echo 'Start dumping'`,
-          `mongodump --uri="mongodb://localhost:27017" --out="/tmp/${fileName}"`,
+          `mongodump --uri="mongodb://localhost:27017" --out="/tmp/${fileName}" || dump_failed=1`,
           `echo 'Start zipping'`,
           `tar -zcvf /tmp/${fileName}.tar.gz /tmp/${fileName}`,
-          `${uploadCommands(backup, folderName, fileName)} && echo 'Finished'`,
+          `${dumpOk} && ${uploadCommands(backup, folderName, fileName)} && echo 'Finished'`,
         ];
         break;
       default:

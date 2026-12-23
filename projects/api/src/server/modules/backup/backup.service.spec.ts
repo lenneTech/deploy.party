@@ -352,6 +352,20 @@ describe('BackupService: /tmp of the backed-up container after a backup (DEV-439
     });
 
     it.each([
+      ['postgresql', 'pg_dump', '#!/bin/sh\necho "-- half a dump"\nexit 1\n'],
+      ['mongodb', 'mongodump', STUBS.mongodump + 'exit 1\n'],
+    ])('a %s service backup fails and uploads nothing when the dump fails', (dbType, tool, body) => {
+      writeFileSync(join(stubDir, 'pg_isready'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      writeFileSync(join(stubDir, tool), body, { mode: 0o755 });
+      const directus = service({ kind: 'SERVICE', type: 'DIRECTUS' });
+      directus.backupServiceDatabase(s3Backup as any, 'docker-id', `${containerId}-db`, dbType, 'live-DIRECTUS');
+
+      expect(runInContainer(dockerExecScript()).status).not.toBe(0);
+      expect(readdirSync(s3Dir)).toEqual([]);
+      expect(leftovers()).toEqual([]);
+    });
+
+    it.each([
       ['a mistyped key', RECIPIENT.slice(0, -1) + (RECIPIENT.endsWith('q') ? 'p' : 'q')],
       ['a classic X25519 key', 'age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p'],
       ['shell syntax', `${RECIPIENT}; id`],
