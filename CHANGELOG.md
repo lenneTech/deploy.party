@@ -1,3 +1,10 @@
+## [2.23.2](https://github.com/lenneTech/deploy.party/compare/v2.23.1...v2.23.2) (2026-12-23)
+
+
+### Bug Fixes
+
+* **security:** restrict secret fields and account roles ([a191434](https://github.com/lenneTech/deploy.party/commit/a1914343c577e9acb256e56e6b29988c9914e1e7))
+
 ## [2.23.1](https://github.com/lenneTech/deploy.party/compare/v2.23.0...v2.23.1) (2026-12-20)
 
 
