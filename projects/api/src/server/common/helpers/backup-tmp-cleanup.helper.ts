@@ -23,6 +23,19 @@ function assertPlainTmpPaths(paths: string[]) {
   }
 }
 
+/**
+ * Packs the copy of a folder in the current directory into `<fileName>.tar.gz` and fails when that fails.
+ *
+ * GNU tar ends with 1 when a file changed while it was read. Only that is accepted, its message goes to the log. The
+ * message is checked as well, because BusyBox tar ends with 1 for every error.
+ */
+export function packFolder(fileName: string): string {
+  return (
+    `{ out=$(LC_ALL=C tar -czf ${fileName}.tar.gz ${fileName} 2>&1); rc=$?; [ -z "$out" ] || echo "$out" | tail -n 20; ` +
+    `[ $rc -eq 0 ] || { [ $rc -eq 1 ] && echo "$out" | grep -q 'file changed as we read it'; }; }`
+  );
+}
+
 /** Removes the staging files after a step of a backup, whether it succeeded or not, and keeps its exit code. */
 export function withStagingCleanup(chain: string, files: BackupTmpFiles): string {
   assertPlainTmpPaths(files.staging);

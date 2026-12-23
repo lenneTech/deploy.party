@@ -109,6 +109,9 @@ if [ -n "$FAILS" ]; then echo partial > "$4"; echo "age: error"; exit 1; fi
 // Public key of a throwaway `age-keygen -pq` pair, the private key was never kept.
 const RECIPIENT = readFileSync(join(__dirname, '../../../../tests/fixtures/age-recipient.txt'), 'utf8').trim();
 
+/** Stand-in for the download from S3. */
+const fakeDownload = () => jest.fn(async (_backup, _key, file: string) => writeFileSync(file, 'archive'));
+
 describe('BackupService: /tmp of the backed-up container after a backup (DEV-4397)', () => {
   let work: string;
   let s3Dir: string;
@@ -370,6 +373,81 @@ describe('BackupService: /tmp of the backed-up container after a backup (DEV-439
     });
   });
 
+  describe('a step in the container fails (SEC-169)', () => {
+    const TAR = spawnSync('sh', ['-c', 'command -v tar'], { encoding: 'utf8' }).stdout.trim();
+    let source: string;
+
+    beforeEach(() => {
+      source = join(work, 'uploads');
+      mkdirSync(source);
+      writeFileSync(join(source, 'image.jpg'), 'jpg');
+      stub('pg_dump', 'echo "-- dump"');
+      stub('pg_isready', 'exit 0');
+    });
+
+    const stub = (name: string, body: string) =>
+      writeFileSync(join(stubDir, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    // The archive is written and can be read, so only the exit code tells that it is not complete.
+    const packWith = (code: number, message: string) =>
+      stub('tar', `case "$1" in -t*) exec ${TAR} "$@" ;; esac; ${TAR} "$@"; echo "${message}" >&2; exit ${code}`);
+
+    const backups: [string, () => Promise<unknown>][] = [
+      ['MariaDB', () => runBackup({ kind: 'DATABASE', type: 'MARIA_DB' }, { ...s3Backup, type: 'DATABASE' })],
+      ['MongoDB', () => runBackup({ kind: 'DATABASE', type: 'MONGO' }, { ...s3Backup, type: 'DATABASE' })],
+      ['volume', () => runBackup({ kind: 'CUSTOM', type: 'CUSTOM' }, { ...s3Backup, path: source })],
+      ...['postgresql', 'mongodb'].map((dbType): [string, () => Promise<unknown>] => [
+        `service ${dbType}`,
+        () =>
+          service({})
+            .backupServiceDatabase(s3Backup as any, 'docker-id', `${containerId}-db`, dbType, 'live-DIRECTUS')
+            .catch((e) => e),
+      ]),
+      [
+        'service volume',
+        () =>
+          service({})
+            .backupServiceVolume(s3Backup as any, 'docker-id', `${containerId}-files`, source, 'live-DIRECTUS')
+            .catch((e) => e),
+      ],
+    ];
+
+    it.each(backups)('%s: uploads nothing and keeps nothing when packing fails', async (_name, run) => {
+      packWith(2, 'tar: No space left on device');
+
+      expect(await run()).toBeInstanceOf(Error);
+      expect(log.join('\n')).toContain('Backup failed: exit code');
+      expect(readdirSync(s3Dir)).toEqual([]);
+      expect(leftovers()).toEqual([]);
+    });
+
+    describe.each(backups.filter(([name]) => name.endsWith('volume')))('%s', (_name, run) => {
+      it('uploads nothing when the folder cannot be copied completely', async () => {
+        stub('cp', '/bin/cp -R "$1" "$2"; echo "cp: No space left on device" >&2; exit 1');
+
+        expect(await run()).toBeInstanceOf(Error);
+        expect(readdirSync(s3Dir)).toEqual([]);
+        expect(leftovers()).toEqual([]);
+      });
+
+      it('goes on when a file changed while GNU tar read it, and logs it', async () => {
+        packWith(1, 'tar: image.jpg: file changed as we read it');
+
+        expect(await run()).toBeUndefined();
+        expect(log.join('\n')).toContain('file changed as we read it');
+        expect(readdirSync(s3Dir)).toHaveLength(1);
+      });
+
+      // BusyBox tar has no other exit code for errors.
+      it('fails on any other error with exit code 1', async () => {
+        packWith(1, 'tar: write error: No space left on device');
+
+        expect(await run()).toBeInstanceOf(Error);
+        expect(log.join('\n')).toContain('No space left on device');
+        expect(readdirSync(s3Dir)).toEqual([]);
+      });
+    });
+  });
+
   describe('encryption (SEC-28)', () => {
     const encrypted = { ...s3Backup, type: 'DATABASE', ageRecipient: RECIPIENT };
 
@@ -495,8 +573,8 @@ describe('BackupService: restore of a service backup (SEC-141)', () => {
 
   /** The step a docker command belongs to, `undefined` for commands that only read. */
   function stepOf(args: string[]): string | undefined {
-    if (args[0] === 'cp') {
-      return `cp to ${args[2].split(':')[0]}`;
+    if (args[1] === '-i') {
+      return `cp to ${args[4]}`;
     }
     if (args[0] === 'exec') {
       const script = args.at(-1);
@@ -507,7 +585,7 @@ describe('BackupService: restore of a service backup (SEC-141)', () => {
   }
 
   /** Runs a restore in which the step `fails` fails, and returns the steps in order. */
-  async function restore(key: string, fails?: string, download = jest.fn(), logFailsAt?: string): Promise<string[]> {
+  async function restore(key: string, fails?: string, download = fakeDownload(), logFailsAt?: string): Promise<string[]> {
     log = [];
     statuses = [];
     const steps: string[] = [];
@@ -617,19 +695,23 @@ describe('BackupService: restore of a database or volume (SEC-169)', () => {
   let statuses: string[];
   let steps: string[];
 
-  async function restore(type: string, key: string, download: jest.Mock) {
+  /** Starts a restore. `ended` waits until the container left the status RESTORING and the callback was sent. */
+  function setup(type: string, options: { download?: jest.Mock; exitCode?: number; stored?: any[] } = {}) {
     log = [];
     statuses = [];
     steps = [];
-    (axios.post as jest.Mock).mockReset();
+    let end: () => void;
+    const ended = new Promise<void>((resolve) => (end = resolve));
+    (axios.post as jest.Mock).mockReset().mockImplementation(async () => end());
     (execa as unknown as jest.Mock).mockReset().mockImplementation(async (_command: string, args: string[]) => {
-      steps.push(args[0] === 'cp' ? `cp to ${args[2]}` : args.join(' '));
+      steps.push(args[1] === '-i' ? `cp to ${args[2]}:${args.at(-1)}` : args.join(' '));
       return { stdout: '' };
     });
-    (spawn as unknown as jest.Mock).mockReset().mockImplementation((_command: string, args: string[]) => {
+    (spawn as unknown as jest.Mock).mockReset().mockImplementation((_command: string, args: string[], spawnOptions: any) => {
       steps.push('restore script');
       expect(args.join(' ')).not.toMatch(/aws|apt-get|AWS_/);
-      return { stdout: { on: jest.fn() }, stderr: { on: jest.fn() }, on: jest.fn() };
+      const script = `echo output; echo problem >&2; exit ${options.exitCode ?? 0}`;
+      return jest.requireActual('child_process').spawn('sh', ['-c', script], spawnOptions);
     });
     const service = new BackupService(
       {} as any,
@@ -643,15 +725,20 @@ describe('BackupService: restore of a database or volume (SEC-169)', () => {
       { getId: async () => 'docker-id' } as any,
       { getProjectByContainer: async () => ({ name: 'Live' }) } as any,
       {
+        findForce: async () => [{ id }],
         getForce: async () => ({ id, status: 'DEPLOYED', type }),
         updateForce: async (_id: string, update: any) => statuses.push(update.status),
       } as any,
     );
-    (service as any).findForce = async () => [{ id: 'backup-id', path: '/data' }];
-    (service as any).downloadArchive = download;
+    (service as any).findForce = async () => options.stored ?? [{ id: 'backup-id', path: '/data' }];
+    (service as any).downloadArchive = options.download ?? fakeDownload();
     const callback = { callbackUrl: 'https://callback.example.test' };
-    return type === 'CUSTOM' ? service.restoreVolume(id, key, callback) : service.restore(id, key, callback);
+    const start = (key: string) =>
+      type === 'CUSTOM' ? service.restoreVolume(id, key, callback) : service.restore(id, key, callback);
+    return { ended, service, start };
   }
+
+  const callbackStatus = () => (axios.post as jest.Mock).mock.calls.map(([, body]) => body.status);
 
   describe.each([
     ['MONGO', 'live-MONGO/x.tar.gz'],
@@ -659,18 +746,76 @@ describe('BackupService: restore of a database or volume (SEC-169)', () => {
     ['MARIA_DB', 'live-MARIA_DB/x.sql.gz'],
     ['CUSTOM', 'live-CUSTOM/x.tar.gz'],
   ])('%s from %s', (type, key) => {
-    it('puts the archive into the container before the restore script runs', async () => {
-      expect(await restore(type, key, jest.fn())).toBe(true);
-      expect(steps).toEqual([`exec docker-id mkdir -p /tmp/live-${type}`, `cp to docker-id:/tmp/${key}`, 'restore script']);
+    const mkdir = `exec docker-id mkdir -p /tmp/live-${type}`;
+
+    it('returns while the archive is still downloading and restores it in the background', async () => {
+      let downloaded: () => void;
+      const download = jest.fn(async (_backup, _key, file) => {
+        await new Promise<void>((resolve) => (downloaded = resolve));
+        writeFileSync(file, 'archive');
+      });
+      const { ended, start } = setup(type, { download });
+
+      expect(await start(key)).toBe(true);
+      while (!downloaded) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      expect(steps).toEqual([mkdir]);
+      expect(statuses).toEqual(['RESTORING']);
+      expect(axios.post).not.toHaveBeenCalled();
+
+      downloaded();
+      await ended;
+      expect(steps).toEqual([mkdir, `cp to docker-id:/tmp/${key}`, 'restore script']);
       expect(statuses).toEqual(['RESTORING', 'DEPLOYED']);
+      expect(callbackStatus()).toEqual(['SUCCEEDED']);
+      expect(log).toEqual(expect.arrayContaining(['output', 'problem']));
     });
 
-    it('ends before it changes anything when the download fails', async () => {
-      await expect(restore(type, key, jest.fn().mockRejectedValue(new Error('NoSuchKey')))).rejects.toThrow('NoSuchKey');
-      expect(steps).toEqual([`exec docker-id mkdir -p /tmp/live-${type}`]);
+    it('changes nothing when the download fails', async () => {
+      const { ended, start } = setup(type, { download: jest.fn().mockRejectedValue(new Error('NoSuchKey')) });
+
+      expect(await start(key)).toBe(true);
+      await ended;
+      expect(steps).toEqual([mkdir]);
       expect(statuses).toEqual(['RESTORING', 'DEPLOYED']);
-      expect(log.at(-1)).toContain('ERROR: Restore failed, nothing was changed');
-      expect(axios.post).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ status: 'FAILED' }));
+      expect(log.at(-1)).toMatch(/^ERROR: Restore failed: .*nothing was changed: NoSuchKey$/);
+      expect(callbackStatus()).toEqual(['FAILED']);
     });
+
+    it('reports the failure of the restore script', async () => {
+      const { ended, start } = setup(type, { exitCode: 3 });
+
+      expect(await start(key)).toBe(true);
+      await ended;
+      expect(statuses).toEqual(['RESTORING', 'DEPLOYED']);
+      expect(log.at(-1)).toBe('ERROR: Restore failed: exit code 3: problem');
+      expect(callbackStatus()).toEqual(['FAILED']);
+    });
+  });
+
+  it('does not wait for a service restore either', async () => {
+    const { ended, start } = setup('DIRECTUS', { stored: [{ id: 'backup-id', type: 'SERVICE' }] });
+
+    expect(await start('live-DIRECTUS/other.tar.gz')).toBe(true);
+    await ended;
+    expect(statuses).toEqual(['RESTORING', 'DEPLOYED']);
+    expect(callbackStatus()).toEqual(['FAILED']);
+  });
+
+  it('leaves RESTORING when the restore cannot start', async () => {
+    const { start } = setup('MONGO', { stored: [] });
+
+    expect(await start('live-MONGO/x.tar.gz')).toBeUndefined();
+    expect(statuses).toEqual(['RESTORING', 'DEPLOYED']);
+    expect(callbackStatus()).toEqual(['FAILED']);
+  });
+
+  it('ends a restore that a restart interrupted', async () => {
+    const { service } = setup('MONGO');
+
+    await service.onApplicationBootstrap();
+    expect(statuses).toEqual(['DEPLOYED']);
+    expect(log.at(-1)).toContain('Restore interrupted by a restart');
   });
 });

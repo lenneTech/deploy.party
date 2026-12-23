@@ -22,14 +22,14 @@ import axios from "axios";
 import {BackupStatus} from "./enum/backup-status.enum";
 import {BackupType} from "./enum/backup-type.enum";
 import {BackupTarget, SERVICE_BACKUP_CONFIGS, SupportedBackupServices} from "./types/service-backup-config.interface";
-import {BackupTmpFiles, withStagingCleanup, withTmpCleanup} from "../../common/helpers/backup-tmp-cleanup.helper";
+import {BackupTmpFiles, packFolder, withStagingCleanup, withTmpCleanup} from "../../common/helpers/backup-tmp-cleanup.helper";
 import {postgresDiscardScript, postgresLoadScript, postgresSwapScript, restoreTargetOf, volumeRestoreScript} from "../../common/helpers/service-restore.helper";
 import {createWriteStream} from "fs";
-import {mkdtemp, rm} from "fs/promises";
+import {mkdtemp, open, rm} from "fs/promises";
 import {tmpdir} from "os";
 import {dirname, join} from "path";
 import {pipeline} from "stream/promises";
-import {dockerExec, encryptCommands, ENCRYPTION_KEY_MISSING, encryptionTmpFiles, isEncryptedKey, parseAgeRecipient} from "../../common/helpers/backup-encryption.helper";
+import {encryptCommands, ENCRYPTION_KEY_MISSING, encryptionTmpFiles, isEncryptedKey, parseAgeRecipient} from "../../common/helpers/backup-encryption.helper";
 import {runInContainer, uploadFromContainer} from "../../common/helpers/backup-transfer.helper";
 
 /**
@@ -154,7 +154,8 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
       uploadFromContainer(backup, dockerId, file, `${folderName}/${file.replace('/tmp/', '')}`, {asRoot, log});
 
     try {
-      await run(withStagingCleanup(job.script, tmpFiles));
+      // What a failed script leaves is no backup, even if it can be read, e.g. when a file is missing in it.
+      await run(withStagingCleanup(`${job.script} || { rc=$?; rm -f ${tmpFiles.archive}; (exit $rc); }`, tmpFiles));
       if (!backup.encryptedOnly) {
         await upload(tmpFiles.archive);
       }
@@ -230,6 +231,26 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
           false
         ));
       }
+    }
+
+    await this.endInterruptedRestores();
+  }
+
+  /** A restore ends with this instance, so after a restart no container may stay in RESTORING. */
+  private async endInterruptedRestores() {
+    try {
+      const containers = await this.containerService.findForce({filterQuery: {status: ContainerStatus.RESTORING}});
+      for (const container of containers) {
+        const containerId = getStringIds(container.id);
+        console.error(`Restore for ${containerId} was interrupted by a restart`);
+        const [backup] = await this.findForce({filterQuery: {container: containerId}});
+        if (backup) {
+          await this.pushRestoreLog(getStringIds(backup.id), 'ERROR: Restore interrupted by a restart, please check the data and start it again');
+        }
+        await this.containerService.updateForce(containerId, {status: ContainerStatus.DEPLOYED});
+      }
+    } catch (e) {
+      console.error(`Interrupted restores could not be ended: ${e.message}`);
     }
   }
 
@@ -535,8 +556,8 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
 
   async backupServiceDatabase(backup: Backup, dockerId: string, fileName: string, dbType: string, folderName: string) {
     let commands = [];
-    // A failed dump must not reach S3 as a backup: this last step decides about the result of the script.
-    const dumpOk = `if [ -n "$dump_failed" ]; then rm -f /tmp/${fileName}.tar.gz; echo 'ERROR: database dump failed, nothing uploaded'; false; fi`;
+    // Neither a failed dump nor a failed archive may reach S3: this last step decides about the result of the script.
+    const dumpOk = `if [ -n "$dp_failed" ]; then echo "ERROR: $dp_failed failed, nothing uploaded"; false; fi`;
 
     switch (dbType) {
       case 'postgresql':
@@ -551,10 +572,10 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
           `echo 'Testing PostgreSQL connection...'`,
           `PGPASSWORD=$POSTGRES_PASSWORD pg_isready -h localhost -U $POSTGRES_USER -d $POSTGRES_DB && echo "PostgreSQL connection OK" || echo "WARNING: PostgreSQL connection test failed"`,
           `echo 'Starting PostgreSQL dump...'`,
-          `PGPASSWORD=$POSTGRES_PASSWORD pg_dump -h localhost -U $POSTGRES_USER -d $POSTGRES_DB > /tmp/${fileName}.sql || dump_failed=1`,
+          `PGPASSWORD=$POSTGRES_PASSWORD pg_dump -h localhost -U $POSTGRES_USER -d $POSTGRES_DB > /tmp/${fileName}.sql || dp_failed='database dump'`,
           `ls -la /tmp/${fileName}.sql && echo "PostgreSQL dump created successfully" || echo "ERROR: PostgreSQL dump failed"`,
           `echo 'Start zipping'`,
-          `tar -zcvf /tmp/${fileName}.tar.gz /tmp/${fileName}.sql`,
+          `tar -zcvf /tmp/${fileName}.tar.gz /tmp/${fileName}.sql || dp_failed="\${dp_failed:-packing}"`,
           `ls -la /tmp/${fileName}.tar.gz && echo "Archive created successfully" || echo "ERROR: Archive creation failed"`,
           dumpOk,
         ];
@@ -562,9 +583,9 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
       case 'mongodb':
         commands = [
           `echo 'Start dumping'`,
-          `mongodump --uri="mongodb://localhost:27017" --out="/tmp/${fileName}" || dump_failed=1`,
+          `mongodump --uri="mongodb://localhost:27017" --out="/tmp/${fileName}" || dp_failed='database dump'`,
           `echo 'Start zipping'`,
-          `tar -zcvf /tmp/${fileName}.tar.gz /tmp/${fileName}`,
+          `tar -zcvf /tmp/${fileName}.tar.gz /tmp/${fileName} || dp_failed="\${dp_failed:-packing}"`,
           dumpOk,
         ];
         break;
@@ -580,7 +601,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
       folderName,
       logPrefix: `[${fileName}] `,
       logStderr: true,
-      // Semicolons: earlier steps may fail (debugging).
+      // Semicolons: the output of the steps after a failed one helps with debugging.
       script: commands.join(' ; '),
       tmpFiles: this.tmpFiles(backup, fileName, `/tmp/${fileName}`, `/tmp/${fileName}.sql`),
     });
@@ -594,7 +615,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
       `echo "Creating files dump for ${path}"`,
       `cp ${path} /tmp/${fileName} -r`,
       `cd /tmp`,
-      `tar -czvf ${fileName}.tar.gz ${fileName} 1>/dev/null 2>&1`,
+      packFolder(fileName),
       `echo "Completed files dump at /tmp/${fileName}.tar.gz"`,
     ];
 
@@ -605,8 +626,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
       folderName,
       logPrefix: `[${fileName}] `,
       logStderr: true,
-      // Semicolons: earlier steps may fail (debugging). Without an archive the upload fails.
-      script: commands.join(' ; '),
+      script: commands.join(' && '),
       tmpFiles: this.tmpFiles(backup, fileName, `/tmp/${fileName}`),
     });
     await this.pushLog(getStringIds(backup.id), `[${fileName}] Finished volume backup for ${path}`, { lastBackup: new Date() });
@@ -635,7 +655,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
       `echo "Creating files dump"`,
       `cp ${backup.path} /tmp/${fileName} -r`,
       `cd /tmp`,
-      `tar -czvf ${fileName}.tar.gz ${fileName} 1>/dev/null 2>&1`,
+      packFolder(fileName),
       `echo "Completed files dump at /tmp/${fileName}.tar.gz"`,
     ];
 
@@ -646,76 +666,112 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
   }
 
   async restore(containerId: string, key: string, additionalInfos?: {callbackUrl?: string}) {
+    return this.startRestore(containerId, key, additionalInfos, (container, backup, dockerId) =>
+      this.restoreDatabase(container, key, backup, dockerId),
+    );
+  }
+
+  async restoreVolume(containerId: string, key: string, additionalInfos?: {callbackUrl?: string}) {
+    return this.startRestore(containerId, key, additionalInfos, (container, backup, dockerId) =>
+      this.restoreFiles(container, key, backup, dockerId),
+    );
+  }
+
+  /**
+   * Starts a restore and returns true without waiting for its end: a large archive takes longer than a request may.
+   * The restore log, the callback and the status of the container tell how it goes on.
+   */
+  private async startRestore(
+    containerId: string,
+    key: string,
+    additionalInfos: {callbackUrl?: string} | undefined,
+    run: (container: Container, backup: Backup, dockerId: string) => Promise<void>,
+  ): Promise<boolean> {
     this.assertRestorable(key);
     console.debug(`Restore for ${containerId} started at ${new Date().toISOString()}`);
-    const container = await this.containerService.getForce(containerId);
     const startTime = new Date().getTime();
-
+    const container = await this.containerService.getForce(containerId);
     if (!container || container.status !== ContainerStatus.DEPLOYED) {
       return;
     }
 
     await this.containerService.updateForce(containerId, {status: ContainerStatus.RESTORING});
-
-    const result = await this.findForce({filterQuery: {container: getStringIds(containerId)}});
-    if (!result.length) {
-      await this.containerService.updateForce(containerId, {status: ContainerStatus.DEPLOYED});
-
-      if (additionalInfos?.callbackUrl) {
-        const endTime = new Date().getTime();
-        try {
-          await axios.post(additionalInfos.callbackUrl, {
-            status: BackupStatus.FAILED,
-            key,
-            duration: endTime - startTime
-          });
-        } catch (e) {
-          console.debug(`Callback for ${container.name} failed with error ${e}`);
+    let backup: Backup;
+    let dockerId: string;
+    try {
+      backup = (await this.findForce({filterQuery: {container: getStringIds(containerId)}}))[0];
+      if (!backup) {
+        throw new Error('No backup found');
+      }
+      // The containers of a service are looked up by restoreService.
+      if (backup.type !== BackupType.SERVICE) {
+        dockerId = await this.dockerService.getId(getStringIds(container.id));
+        if (!dockerId) {
+          throw new Error('The container is not running');
         }
       }
-
+      // Before the request ends: the app shows the log right after it.
+      await this.mainDbModel.updateOne({_id: getStringIds(backup.id)}, {$set: {restoreLog: []}}).exec();
+    } catch (e) {
+      console.error(`Restore for ${containerId} failed: ${e.message}`);
+      await this.finishRestore(containerId, key, BackupStatus.FAILED, startTime, additionalInfos);
       return;
     }
 
-    const backup = result[0];
-    
-    // Handle SERVICE type restores
-    if (backup?.type === BackupType.SERVICE) {
-      await this.restoreService(containerId, key, backup, additionalInfos);
-      return;
+    const restore = backup.type === BackupType.SERVICE
+      ? this.restoreService(containerId, key, backup, additionalInfos)
+      : this.runRestore(containerId, key, backup, startTime, additionalInfos, () => run(container, backup, dockerId));
+    restore.catch((e) => console.error(`Restore for ${containerId} failed: ${e.message}`));
+    return true;
+  }
+
+  /** Runs a restore to its end. Errors go to the restore log and the callback, and the container leaves RESTORING. */
+  private async runRestore(
+    containerId: string,
+    key: string,
+    backup: Backup,
+    startTime: number,
+    additionalInfos: {callbackUrl?: string} | undefined,
+    run: () => Promise<void>,
+  ) {
+    let status = BackupStatus.SUCCEEDED;
+    try {
+      await run();
+    } catch (error) {
+      status = BackupStatus.FAILED;
+      console.error(`Restore for ${containerId} failed: ${error?.message ?? error}`);
+      await this.pushRestoreLog(getStringIds(backup.id), `ERROR: Restore failed: ${error?.message ?? error}`);
     }
-    
-    const dockerId = await this.dockerService.getId(getStringIds(container.id));
-    if (!dockerId) {
+    await this.finishRestore(containerId, key, status, startTime, additionalInfos);
+  }
+
+  private async finishRestore(
+    containerId: string,
+    key: string,
+    status: BackupStatus,
+    startTime: number,
+    additionalInfos?: {callbackUrl?: string},
+  ) {
+    try {
       await this.containerService.updateForce(containerId, {status: ContainerStatus.DEPLOYED});
-
-      if (additionalInfos?.callbackUrl) {
-        const endTime = new Date().getTime();
-        try {
-          await axios.post(additionalInfos.callbackUrl, {
-            status: BackupStatus.FAILED,
-            key,
-            duration: endTime - startTime
-          });
-        } catch (e) {
-          console.debug(`Callback for ${container.name} failed with error ${e}`);
-        }
-      }
-
-      return;
+    } catch (e) {
+      console.error(`Status of ${containerId} after the restore could not be set: ${e.message}`);
     }
-    await this.mainDbModel.updateOne({_id: getStringIds(backup.id)}, {
-      $set: {
-        restoreLog: [],
+    if (additionalInfos?.callbackUrl) {
+      try {
+        await axios.post(additionalInfos.callbackUrl, {status, key, duration: new Date().getTime() - startTime});
+      } catch (e) {
+        console.debug(`Callback for ${containerId} failed with error ${e}`);
       }
-    }).exec();
+    }
+  }
+
+  private async restoreDatabase(container: Container, key: string, backup: Backup, dockerId: string) {
     const project = await this.projectService.getProjectByContainer(container);
     const folderName = `${project.name.toLowerCase().replace(/\s/g, "_")}-${container.type}`;
-
-    await this.provideArchive(containerId, key, backup, dockerId, startTime, additionalInfos);
-
+    let commands = [];
     if (container.type === DatabaseType.MONGO) {
-      const commands = [
+      commands = [
         `tar -xvf /tmp/${key}`,
         `mongorestore --drop --uri="mongodb://localhost:27017" /tmp/${key.replace(`${folderName}/`, '').replace('.tar.gz', '')}`,
         `rm -rf /tmp/${folderName}`,
@@ -723,18 +779,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
         `rm -rf /tmp/${key.replace('.tar.gz', '')}`,
         `echo 'Finished'`,
       ];
-
-      const spawnProcess = dockerExec(dockerId, commands.join(' && '));
-      spawnProcess.stdout.on('data', (data) => {
-        if (data.toString()) {
-          const lines = data.toString().split('\n');
-          lines.forEach((line) => {
-            this.pushRestoreLog(getStringIds(backup.id), line);
-          });
-        }
-      });
     } else if (container.type === DatabaseType.MARIA_DB) {
-      let commands = [];
       if (key.endsWith('.sql.gz')) {
         const file = `${key.replace(`${folderName}/`, '').replace('.sql.gz', '')}`;
         commands = [
@@ -780,125 +825,20 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
           `echo 'Finished'`,
         ];
       }
-
-      const spawnProcess = dockerExec(dockerId, commands.join(' && '));
-      spawnProcess.stdout.on('data', (data) => {
-        if (data.toString()) {
-          const lines = data.toString().split('\n');
-          lines.forEach((line) => {
-            this.pushRestoreLog(getStringIds(backup.id), line);
-          });
-        }
-      });
-      spawnProcess.stderr.on('data', (data) => {
-        if (data.toString()) {
-          const lines = data.toString().split('\n');
-          lines.forEach((line) => {
-            this.pushRestoreLog(getStringIds(backup.id), line);
-          });
-        }
-      });
+    } else {
+      throw new Error(`Restore of ${container.type} is not supported`);
     }
 
-    await this.containerService.updateForce(containerId, {status: ContainerStatus.DEPLOYED});
-    if (additionalInfos?.callbackUrl) {
-      const endTime = new Date().getTime();
-      try {
-        await axios.post(additionalInfos.callbackUrl, {
-          status: BackupStatus.SUCCEEDED,
-          key,
-          duration: endTime - startTime
-        });
-      } catch (e) {
-        console.debug(`Callback for ${container.name} failed with error ${e}`);
-      }
-    }
-
-    return true;
+    await this.runRestoreCommands(key, backup, dockerId, commands);
   }
 
-  async restoreVolume(containerId: string, key: string, additionalInfos?: {callbackUrl?: string}) {
-    this.assertRestorable(key);
-    const container = await this.containerService.getForce(containerId);
-    const startTime = new Date().getTime();
-    if (!container || container.status !== ContainerStatus.DEPLOYED) {
-      console.error(`Container ${containerId} not found`);
-      return;
-    }
-
-    await this.containerService.updateForce(containerId, {status: ContainerStatus.RESTORING});
-    if (additionalInfos?.callbackUrl) {
-      const endTime = new Date().getTime();
-      try {
-        await axios.post(additionalInfos.callbackUrl, {
-          status: BackupStatus.STARTED,
-          key,
-          duration: endTime - startTime
-        });
-      } catch (e) {
-        console.debug(`Callback for ${container.name} failed with error ${e}`);
-      }
-    }
-
-    const result = await this.findForce({filterQuery: {container: getStringIds(containerId)}});
-    if (!result.length) {
-      console.error(`Backup for ${containerId} not found`);
-      await this.containerService.updateForce(containerId, {status: ContainerStatus.DEPLOYED});
-
-      if (additionalInfos?.callbackUrl) {
-        const endTime = new Date().getTime();
-        try {
-          await axios.post(additionalInfos.callbackUrl, {
-            status: BackupStatus.FAILED,
-            key,
-            duration: endTime - startTime
-          });
-        } catch (e) {
-          console.debug(`Callback for ${container.name} failed with error ${e}`);
-        }
-      }
-
-      throw new Error('No backup found');
-    }
-
-    const backup = result[0];
-    const dockerId = await this.dockerService.getId(getStringIds(container.id));
-    if (!dockerId) {
-      console.error(`Docker id for container ${containerId} not found`);
-      await this.containerService.updateForce(containerId, {status: ContainerStatus.DEPLOYED});
-
-      if (additionalInfos?.callbackUrl) {
-        const endTime = new Date().getTime();
-        try {
-          await axios.post(additionalInfos.callbackUrl, {
-            status: BackupStatus.FAILED,
-            key,
-            duration: endTime - startTime
-          });
-        } catch (e) {
-          console.debug(`Callback for ${container.name} failed with error ${e}`);
-        }
-      }
-      return;
-    }
-
-    await this.mainDbModel.updateOne({_id: getStringIds(backup.id)}, {
-      $set: {
-        restoreLog: [],
-      }
-    }).exec();
-
+  private async restoreFiles(container: Container, key: string, backup: Backup, dockerId: string) {
     const project = await this.projectService.getProjectByContainer(container);
     const folderName = `${project.name.toLowerCase().replace(/\s/g, "_")}-${container.type}`;
-    const keyWithoutExt = key.replace('.tar.gz', '');
-    const file = keyWithoutExt.replace(`${folderName}/`, '');
-    console.debug('restoreVolume', project, folderName, keyWithoutExt);
-
-    await this.provideArchive(containerId, key, backup, dockerId, startTime, additionalInfos);
-
-    const commands = [
+    const file = key.replace('.tar.gz', '').replace(`${folderName}/`, '');
+    await this.runRestoreCommands(key, backup, dockerId, [
       `echo "Extract files dump"`,
-      `tar -xvf /tmp/${folderName}/${file}.tar.gz -C /tmp/${folderName} 1>/dev/null 2>&1`,
+      `tar -xvf /tmp/${folderName}/${file}.tar.gz -C /tmp/${folderName} 1>/dev/null`,
       `ls -al /tmp/${folderName}`,
       `echo "Copy files to volume"`,
       `cp -a /tmp/${folderName}/${file}/. ${backup.path}`,
@@ -906,44 +846,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
       `rm -rf ./tmp/${key}`,
       `rm -rf ./tmp/${folderName}`,
       `echo 'Finished'`,
-    ];
-
-    const spawnProcess = dockerExec(dockerId, commands.join(' && '));
-    spawnProcess.stdout.on('data', (data) => {
-      if (data.toString()) {
-        const lines = data.toString().split('\n');
-        lines.forEach((line) => {
-          this.pushRestoreLog(getStringIds(backup.id), line);
-        });
-      }
-    });
-
-    spawnProcess.stderr.on('data', (data) => {
-      console.debug('restoreVolume::spawnProcess::stderr', data.toString());
-      if (data.toString()) {
-        const lines = data.toString().split('\n');
-        lines.forEach((line) => {
-          this.pushRestoreLog(getStringIds(backup.id), line);
-        });
-      }
-    });
-
-    await this.containerService.updateForce(containerId, {status: ContainerStatus.DEPLOYED});
-
-    if (additionalInfos?.callbackUrl) {
-      const endTime = new Date().getTime();
-      try {
-        await axios.post(additionalInfos.callbackUrl, {
-          status: BackupStatus.SUCCEEDED,
-          key,
-          duration: endTime - startTime
-        });
-      } catch (e) {
-        console.debug(`Callback for ${container.name} failed with error ${e}`);
-      }
-    }
-
-    return true;
+    ]);
   }
 
   /**
@@ -956,9 +859,8 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     console.debug(`Service restore for ${containerId} started at ${new Date().toISOString()}`);
     const startTime = new Date().getTime();
     const backupId = getStringIds(backup.id);
-    let status = BackupStatus.SUCCEEDED;
 
-    try {
+    await this.runRestore(containerId, key, backup, startTime, additionalInfos, async () => {
       await this.mainDbModel.updateOne({_id: backupId}, {$set: {restoreLog: []}}).exec();
       const container = await this.containerService.getForce(containerId);
       const config = SERVICE_BACKUP_CONFIGS[container?.type as unknown as SupportedBackupServices];
@@ -971,21 +873,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
       }
       await this.restoreServiceTarget(getStringIds(container.id), key, backup, target);
       await this.pushRestoreLog(backupId, `Restore of ${target.containerName} finished`);
-    } catch (error) {
-      status = BackupStatus.FAILED;
-      console.error(`Service restore failed: ${error?.message ?? error}`);
-      await this.pushRestoreLog(backupId, `ERROR: Restore failed: ${error?.message ?? error}`);
-    } finally {
-      await this.containerService.updateForce(containerId, {status: ContainerStatus.DEPLOYED});
-    }
-
-    if (additionalInfos?.callbackUrl) {
-      try {
-        await axios.post(additionalInfos.callbackUrl, {status, key, duration: new Date().getTime() - startTime});
-      } catch (e) {
-        console.debug(`Callback for ${containerId} failed with error ${e}`);
-      }
-    }
+    });
   }
 
   /** Copies the archive into the container of the target and restores it there. */
@@ -1000,7 +888,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     const stamp = new Date().toISOString().replace(/\D/g, '');
     const name = `restore-${target.containerName}-${stamp}`;
     await log('Downloading archive...');
-    await this.copyArchive(backup, key, dockerId, `/tmp/${name}.tar.gz`, 0o600);
+    await this.copyArchive(backup, key, dockerId, `/tmp/${name}.tar.gz`, {asRoot: true});
 
     if (target.type === 'VOLUME') {
       await this.runRestoreScript(dockerId, volumeRestoreScript(name, stamp, target.path), log);
@@ -1050,51 +938,46 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     }
   }
 
-  /**
-   * Puts the archive to `/tmp/<key>` in the container, where the scripts of `restore` and `restoreVolume` expect it.
-   * When that fails, the restore ends here, before anything has changed.
-   */
-  private async provideArchive(
-    containerId: string,
-    key: string,
-    backup: Backup,
-    dockerId: string,
-    startTime: number,
-    additionalInfos?: {callbackUrl?: string},
-  ) {
+  /** Puts the archive to `/tmp/<key>` in the container and runs the commands there. Without the archive none of them runs. */
+  private async runRestoreCommands(key: string, backup: Backup, dockerId: string, commands: string[]) {
     const log = (line: string) => this.pushRestoreLog(getStringIds(backup.id), line);
+    const logLines = (data: Buffer) => data.toString().split('\n').forEach((line) => log(line));
+    await log('Downloading archive...');
     try {
-      await log('Downloading archive...');
-      // Created by the user of the container, who runs the restore script and removes the folder at its end.
+      // Created by the user of the container, who runs the commands and removes the folder at their end.
       await execa('docker', ['exec', dockerId, 'mkdir', '-p', dirname(`/tmp/${key}`)]);
-      await this.copyArchive(backup, key, dockerId, `/tmp/${key}`, 0o644);
-      await log('Archive downloaded');
-    } catch (error) {
-      await log(`ERROR: Restore failed, nothing was changed: ${error.message}`);
-      await this.containerService.updateForce(containerId, {status: ContainerStatus.DEPLOYED});
-      if (additionalInfos?.callbackUrl) {
-        try {
-          await axios.post(additionalInfos.callbackUrl, {status: BackupStatus.FAILED, key, duration: new Date().getTime() - startTime});
-        } catch (e) {
-          console.debug(`Callback for ${containerId} failed with error ${e}`);
-        }
-      }
-      throw new Error(`The backup could not be downloaded: ${error.message}`);
+      await this.copyArchive(backup, key, dockerId, `/tmp/${key}`);
+    } catch (e) {
+      throw new Error(`the archive could not be downloaded, nothing was changed: ${e.message}`);
     }
+    await log('Archive downloaded');
+    await runInContainer(dockerId, commands.join(' && '), {onStderr: logLines, onStdout: logLines});
   }
 
-  /** Copies an archive from S3 into the container. This instance downloads it: not every image can install the AWS CLI. */
-  private async copyArchive(backup: Backup, key: string, dockerId: string, path: string, mode: number) {
+  /**
+   * Copies an archive from S3 into the container. This instance downloads it: not every image can install the AWS CLI.
+   * The file is written by a process in the container, because `docker cp` cannot write to a /tmp that is a tmpfs.
+   */
+  private async copyArchive(backup: Backup, key: string, dockerId: string, path: string, options: {asRoot?: boolean} = {}) {
     const dir = await mkdtemp(join(tmpdir(), 'dp-restore-'));
     try {
-      await this.downloadArchive(backup, key, join(dir, 'archive'), mode);
-      await execa('docker', ['cp', join(dir, 'archive'), `${dockerId}:${path}`]);
+      await this.downloadArchive(backup, key, join(dir, 'archive'));
+      const archive = await open(join(dir, 'archive'), 'r');
+      try {
+        await execa(
+          'docker',
+          ['exec', '-i', ...(options.asRoot ? ['-u', 'root'] : []), dockerId, 'sh', '-c', 'cat > "$0"', path],
+          {stdin: archive.fd},
+        );
+      } finally {
+        await archive.close();
+      }
     } finally {
       await rm(dir, {force: true, recursive: true});
     }
   }
 
-  private async downloadArchive(backup: Backup, key: string, file: string, mode: number) {
+  private async downloadArchive(backup: Backup, key: string, file: string) {
     const s3Client = new S3Client({
       endpoint: backup.host,
       region: backup.region,
@@ -1105,7 +988,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
       forcePathStyle: true,
     } as any);
     const {Body} = await s3Client.send(new GetObjectCommand({Bucket: backup.bucket, Key: key}));
-    await pipeline(Body as NodeJS.ReadableStream, createWriteStream(file, {mode}));
+    await pipeline(Body as NodeJS.ReadableStream, createWriteStream(file, {mode: 0o600}));
   }
 
   /** Runs a restore script as root in the container and writes its output to the restore log. */
