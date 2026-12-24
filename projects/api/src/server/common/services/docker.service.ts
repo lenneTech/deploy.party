@@ -155,11 +155,13 @@ export class DockerService {
         compose = await getMariaDBCompose(container);
         break;
       case ServiceType.DIRECTUS:
-        // generate key and secret
+        // generate key, secret and password; a service deployed before keeps the ones its database knows
         if (!container.env) {
-          const key = randomBytes(32).toString('hex');
-          const secret = randomBytes(32).toString('hex');
-          const adminPassword = randomBytes(16).toString('hex');
+          const previous = await fs.readFile(`${this.getPath(container)}/.env`, 'utf8').catch(() => '');
+          const previousValue = (name: string) => previous.match(new RegExp(`^[ \\t]*${name}=(.+)$`, 'm'))?.[1];
+          const key = previousValue('KEY') || randomBytes(32).toString('hex');
+          const secret = previousValue('SECRET') || randomBytes(32).toString('hex');
+          const adminPassword = previousValue('ADMIN_PASSWORD') || randomBytes(16).toString('hex');
           container.env = `
           KEY=${key}
           SECRET=${secret}

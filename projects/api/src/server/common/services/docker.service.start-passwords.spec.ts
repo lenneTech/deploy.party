@@ -2,7 +2,7 @@ jest.mock('execa', () => ({ execa: jest.fn().mockResolvedValue({}) }));
 jest.mock('../../modules/build/build.service', () => ({ BuildService: class BuildService {} }));
 jest.mock('../../modules/container/container.service', () => ({ ContainerService: class ContainerService {} }));
 
-import { mkdtempSync, rmSync } from 'fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import envConfig from '../../../config.env';
@@ -24,7 +24,7 @@ describe('DockerService start passwords of service templates', () => {
   });
 
   /** Creates the compose file like a first deploy does and returns the container and the stored env. */
-  async function create(type: ServiceType, env?: string) {
+  async function create(type: ServiceType, env?: null | string) {
     const containerService = { getProjectNetwork: jest.fn(), updateForce: jest.fn() };
     const service = new DockerService(null, containerService as any, null);
     jest.spyOn(service, 'getPath').mockReturnValue(dir);
@@ -78,5 +78,17 @@ describe('DockerService start passwords of service templates', () => {
     expect(value(container.env, 'KEY')).not.toBe(value(container.env, 'SECRET'));
     expect(random).not.toHaveBeenCalled();
     random.mockRestore();
+  });
+
+  // directus reads ADMIN_PASSWORD only for an empty database, so a new value would lock the admin out
+  it.each([null, ''])('Directus keeps its credentials when a deployed service loses its env (%p)', async (env) => {
+    const first = await create(ServiceType.DIRECTUS);
+    writeFileSync(join(dir, '.env'), first.container.env);
+    const { container, updateForce } = await create(ServiceType.DIRECTUS, env);
+
+    for (const name of ['ADMIN_PASSWORD', 'KEY', 'SECRET']) {
+      expect(value(container.env, name)).toBe(value(first.container.env, name));
+    }
+    expect(updateForce).toHaveBeenCalledWith('abc', { env: container.env });
   });
 });
