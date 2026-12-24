@@ -72,6 +72,11 @@ describe('withProjectNetwork', () => {
     expect(joined[network]).toHaveLength(1);
   });
 
+  it('changes a file that already joins the network no more', async () => {
+    const joined = withProjectNetwork(await getNodeCompose(container), network);
+    expect(withProjectNetwork(joined, network)).toBe(joined);
+  });
+
   it('leaves a file without the shared network alone', () => {
     const compose = 'networks:\n  own:\nservices:\n  a:\n    image: b\n';
     expect(withProjectNetwork(compose, network)).toBe(compose);

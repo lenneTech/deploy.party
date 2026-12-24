@@ -500,10 +500,10 @@ SMTP_HOST_SSL_ENABLED=true
   }
 
   /**
-   * Creates the network of the project when it is missing. Right before every deploy, because the hourly cleanup removes
-   * networks that nothing uses at that moment.
+   * Creates the network of the project when it is missing and lets applications join it. Right before every deploy,
+   * because the hourly cleanup removes networks that nothing uses at that moment.
    */
-  private async ensureProjectNetwork(container: Container): Promise<void> {
+  async ensureProjectNetwork(container: Container): Promise<void> {
     const network = await this.containerService.getProjectNetwork(container);
     if (!network) {
       return;
@@ -512,6 +512,17 @@ SMTP_HOST_SSL_ENABLED=true
     const { exitCode, stderr } = await execa('docker', ['network', 'create', `--driver=${driver}`, network], { reject: false });
     if (exitCode !== 0 && !/already exists/.test(stderr)) {
       throw new Error(`Network ${network} could not be created: ${stderr}`);
+    }
+
+    // A build by webhook keeps the compose file on disk unless NSC__REFRESH_BUILD_FILES is set. Without this step an
+    // application from before the project networks would not find a new database of its project.
+    if ([ContainerType.NODE, ContainerType.STATIC].includes(container.type as ContainerType)) {
+      const file = `${this.getPath(container)}/docker-compose.yml`;
+      const compose = await fs.readFile(file, 'utf8');
+      const joined = withProjectNetwork(compose, network);
+      if (joined !== compose) {
+        await fs.writeFile(file, joined);
+      }
     }
   }
 

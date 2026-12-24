@@ -11,8 +11,19 @@ import { isFirstDeploy } from './project-network.helper';
 export const MONGO_AUTH_ARGS =
   '${MONGO_INITDB_ROOT_USERNAME:+--username="$MONGO_INITDB_ROOT_USERNAME" --password="$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase=admin}';
 
+/**
+ * Removes the users and roles from an unpacked dump when the container has a login. `mongorestore --drop` would replace
+ * the users of the target with those of the source: nobody knows their password there, and applications and backups are
+ * locked out. The users of the target stay as they are.
+ */
+export function keepMongoUsersScript(folder: string): string {
+  const files = ['users', 'roles', 'version'].map((name) => `"${folder}"/admin/system.${name}.*`).join(' ');
+  return `if [ -n "$MONGO_INITDB_ROOT_USERNAME" ]; then rm -f ${files} && echo 'Users of the dump are not restored, the ones of this database stay'; fi`;
+}
+
 interface MongoContainer {
   basicAuth?: { pw?: string; username?: string };
+  isolated?: boolean;
   kind?: string;
   lastDeployedAt?: Date;
   status?: string;
@@ -36,12 +47,16 @@ export function initialMongoCredentials(container: MongoContainer): { pw: string
   return { pw: randomBytes(24).toString('hex'), username: 'root' };
 }
 
-/** True if the update would take the login away from a deployed MongoDB: it would accept everybody after the next deploy. */
+/**
+ * True if the update would take the login away from a MongoDB that has one: it would accept everybody after the next
+ * deploy. Certain only for a database that started with it (`isolated`, set on the first deploy). In an older one the
+ * credentials may have been entered later, without a user in the database. Removing them is the way back there.
+ */
 export function removesMongoCredentials(container: MongoContainer, input: Pick<MongoContainer, 'basicAuth'>): boolean {
   return (
     input.basicAuth !== undefined &&
     isMongo(container) &&
-    !isFirstDeploy(container) &&
+    !!container.isolated &&
     hasCredentials(container) &&
     !hasCredentials(input)
   );

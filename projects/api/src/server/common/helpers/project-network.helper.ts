@@ -28,7 +28,7 @@ export function startsIsolated(container: { kind?: string; lastDeployedAt?: Date
 export function withProjectNetwork(compose: string, network: string, isolated = false): string {
   const definition = new RegExp(`^([ \\t]*)${SHARED_NETWORK}:\\n([ \\t]*)external: true$`, 'm');
   const connection = new RegExp(`^([ \\t]*)- ${SHARED_NETWORK}$`, 'gm');
-  if (!definition.test(compose)) {
+  if (!definition.test(compose) || new RegExp(`^[ \\t]*- ${network}$`, 'm').test(compose)) {
     return compose;
   }
   return compose

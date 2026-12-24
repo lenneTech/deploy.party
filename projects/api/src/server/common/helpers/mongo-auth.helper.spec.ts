@@ -1,5 +1,8 @@
 import { execFileSync } from 'child_process';
-import { initialMongoCredentials, MONGO_AUTH_ARGS, removesMongoCredentials } from './mongo-auth.helper';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { initialMongoCredentials, keepMongoUsersScript, MONGO_AUTH_ARGS, removesMongoCredentials } from './mongo-auth.helper';
 
 const mongo = { kind: 'DATABASE', status: 'DRAFT', type: 'MONGO' };
 const basicAuth = { pw: 'secret', username: 'root' };
@@ -26,20 +29,48 @@ describe('initialMongoCredentials', () => {
 });
 
 describe('removesMongoCredentials', () => {
-  const deployed = { ...mongo, basicAuth, lastDeployedAt: new Date() };
+  // Started with a login on the first deploy
+  const started = { ...mongo, basicAuth, isolated: true, status: 'DEPLOYED' };
+  const empty = { basicAuth: { pw: null, username: null } };
 
-  it('refuses to open a deployed database', () => {
-    expect(removesMongoCredentials(deployed, { basicAuth: { pw: null, username: null } })).toBe(true);
-    expect(removesMongoCredentials(deployed, { basicAuth: null })).toBe(true);
+  it('refuses to open a database that started with a login', () => {
+    expect(removesMongoCredentials(started, empty)).toBe(true);
+    expect(removesMongoCredentials(started, { basicAuth: null })).toBe(true);
   });
 
   it('allows every other change', () => {
-    expect(removesMongoCredentials(deployed, {})).toBe(false);
-    expect(removesMongoCredentials(deployed, { basicAuth: { pw: 'new', username: 'root' } })).toBe(false);
-    expect(removesMongoCredentials({ ...mongo, basicAuth }, { basicAuth: { pw: null, username: null } })).toBe(false);
-    expect(removesMongoCredentials({ ...mongo, lastDeployedAt: new Date() }, { basicAuth: { pw: null, username: null } })).toBe(false);
-    expect(removesMongoCredentials({ basicAuth, kind: 'APPLICATION', lastDeployedAt: new Date() }, { basicAuth: null })).toBe(false);
+    expect(removesMongoCredentials(started, {})).toBe(false);
+    expect(removesMongoCredentials(started, { basicAuth: { pw: 'new', username: 'root' } })).toBe(false);
+    expect(removesMongoCredentials({ ...mongo, basicAuth }, empty)).toBe(false);
+    expect(removesMongoCredentials({ basicAuth, isolated: true, kind: 'APPLICATION' }, empty)).toBe(false);
   });
+
+  it('lets an older database go back when auth was switched on by mistake', () => {
+    expect(removesMongoCredentials({ ...started, isolated: undefined }, empty)).toBe(false);
+  });
+});
+
+describe('keepMongoUsersScript', () => {
+  const run = (env: Record<string, string>) => {
+    const dir = mkdtempSync(join(tmpdir(), 'dump-'));
+    try {
+      mkdirSync(join(dir, 'admin'));
+      mkdirSync(join(dir, 'shop'));
+      for (const file of ['admin/system.users.bson', 'admin/system.users.metadata.json', 'admin/system.roles.bson', 'shop/system.users.bson', 'shop/orders.bson']) {
+        writeFileSync(join(dir, file), '');
+      }
+      execFileSync('sh', ['-c', keepMongoUsersScript(dir)], { env: { PATH: process.env.PATH, ...env } });
+      return [...readdirSync(join(dir, 'admin')), ...readdirSync(join(dir, 'shop')).map((file) => `shop/${file}`)].sort();
+    } finally {
+      rmSync(dir, { force: true, recursive: true });
+    }
+  };
+
+  it('drops only the users and roles of the server when the container has a login', () => {
+    expect(run({ MONGO_INITDB_ROOT_USERNAME: 'root' })).toEqual(['shop/orders.bson', 'shop/system.users.bson']);
+  });
+
+  it('keeps the dump complete without a login', () => expect(run({})).toHaveLength(5));
 });
 
 describe('MONGO_AUTH_ARGS', () => {

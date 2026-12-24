@@ -28,7 +28,7 @@ import {mkdtemp, open, rm} from "fs/promises";
 import {tmpdir} from "os";
 import {dirname, join} from "path";
 import {encryptCommands, ENCRYPTION_KEY_MISSING, encryptionTmpFiles, isEncryptedKey, parseAgeRecipient} from "../../common/helpers/backup-encryption.helper";
-import {MONGO_AUTH_ARGS} from "../../common/helpers/mongo-auth.helper";
+import {keepMongoUsersScript, MONGO_AUTH_ARGS} from "../../common/helpers/mongo-auth.helper";
 import {downloadToFile, runInContainer, uploadFromContainer} from "../../common/helpers/backup-transfer.helper";
 
 /**
@@ -788,6 +788,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     if (container.type === DatabaseType.MONGO) {
       commands = [
         `tar -xvf /tmp/${key}`,
+        keepMongoUsersScript(`/tmp/${key.replace(`${folderName}/`, '').replace('.tar.gz', '')}`),
         `mongorestore --drop --uri="mongodb://localhost:27017" ${MONGO_AUTH_ARGS} /tmp/${key.replace(`${folderName}/`, '').replace('.tar.gz', '')}`,
         `rm -rf /tmp/${folderName}`,
         `rm -rf /tmp/${key}`,
@@ -1027,6 +1028,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
       if (container.type === DatabaseType.MONGO) {
         await execa(`docker cp ${envConfig.projectsDir}/backups/backup.tar.gz ${dockerId}:/tmp/backup.tar.gz`, {shell: true});
         await execa(`docker exec ${dockerId} sh -c "mkdir -p /tmp/backup && tar -xvf /tmp/backup.tar.gz -C /tmp/backup --strip-components=1"`, {shell: true});
+        await execa('docker', ['exec', dockerId, 'sh', '-c', keepMongoUsersScript('/tmp/backup')]);
         await execa('docker', ['exec', dockerId, 'sh', '-c', `mongorestore --drop --uri="mongodb://localhost:27017" ${MONGO_AUTH_ARGS} /tmp/backup`]);
         await execa(`docker exec ${dockerId} sh -c "rm -rf /tmp/backup"`, {shell: true});
         await execa(`docker exec ${dockerId} sh -c "rm -rf /tmp/backup.tar.gz"`, {shell: true});

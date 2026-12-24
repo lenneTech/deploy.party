@@ -250,6 +250,10 @@ const buildImageOptions = computed(() => {
         <template #help>
           Activate auth for your database. A new MongoDB without a login gets one on its first deploy. MongoDB creates the
           user only in an empty database: for a database with data, create the user there first.
+          <template v-if="projectId">
+            A new database is reachable only in the network <code>dp-project-{{ projectId }}</code>. Custom containers have
+            to join it.
+          </template>
         </template>
         <template #default>
           <BaseToggle v-model:active="auth" class="mx-auto" :disabled="disabled" />
