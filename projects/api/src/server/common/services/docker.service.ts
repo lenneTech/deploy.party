@@ -41,7 +41,7 @@ import { getMongoCompose } from "../../modules/container/types/database/compose/
 import { getAdminer } from "../../modules/container/types/service/adminer/compose";
 import { getDirectus } from "../../modules/container/types/service/directus/compose";
 import { getMongoExpress } from "../../modules/container/types/service/mongo-express/compose";
-import { getPlausible } from "../../modules/container/types/service/plausible/compose";
+import { getPlausible, getPlausibleVersion } from "../../modules/container/types/service/plausible/compose";
 import { getChouseUi } from "../../modules/container/types/service/chouse-ui/compose";
 import { getClickhouseUi } from "../../modules/container/types/service/clickhouse-ui/compose";
 import { getRedisUi } from "../../modules/container/types/service/redis-ui/compose";
@@ -299,8 +299,8 @@ CLICKHOUSE_DATABASE_URL=http://plausible_events_db:8123/plausible
 # Tmp directory
 TMPDIR=/var/lib/plausible/tmp
 
-# Registration (set to invite_only to disable public registration)
-DISABLE_REGISTRATION=false
+# Registration (invite_only: only the first user can register, everyone else needs an invitation)
+DISABLE_REGISTRATION=invite_only
 
 # SMTP Configuration (replace with your SMTP settings)
 MAILER_EMAIL=hello@example.com
@@ -373,7 +373,7 @@ SMTP_HOST_SSL_ENABLED=true
 
   async clonePlausibleRepo(container: Container) {
     const repoPath = `${this.getPath(container)}/plausible-ce`;
-    const version = container.buildImage || 'v3.1.0';
+    const version = getPlausibleVersion(container);
 
     try {
       await fs.access(repoPath);
