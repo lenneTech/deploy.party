@@ -62,56 +62,35 @@ function hasValidChecksum(value: string): boolean {
 }
 
 /**
- * Shell commands that bring `/tmp/<fileName>.tar.gz` to S3, joined with `&&`.
+ * Shell commands that replace `/tmp/<fileName>.tar.gz` by its encrypted version `<fileName>.tar.gz.age`.
  *
- * Without a recipient the archive is uploaded as it is. With a recipient `<fileName>.tar.gz.age` is uploaded, and the
- * unencrypted archive as well unless encryptedOnly is set. An error never falls back to uploading the
- * unencrypted archive. The age binary comes from the API image over stdin (see dockerExecS3), because the containers do
- * not have one and most distributions ship a version without hybrid keys.
+ * When the encryption fails, the unencrypted archive stays and the script fails. The age binary comes from the API image
+ * over stdin (see dockerExec), because the containers do not have one and most distributions ship a version without
+ * hybrid keys.
  */
-export function uploadCommands(backup: BackupTarget, folderName: string, fileName: string): string {
-  const recipient = parseAgeRecipient(backup.ageRecipient);
-  const archive = `${fileName}.tar.gz`;
-  const s3Options = `--region ${backup.region} --endpoint-url ${backup.host}`;
-  const upload = (name: string) => [
-    `echo 'Start uploading to S3...'`,
-    `aws s3 cp /tmp/${name} s3://${backup.bucket}/${folderName}/${name} ${s3Options} && echo 'S3 upload successful' || (echo 'S3 upload failed' && exit 1)`,
-    `echo 'Verifying S3 upload...'`,
-    `aws s3 ls s3://${backup.bucket}/${folderName}/${name} ${s3Options} && echo 'File verified in S3' || (echo 'File not found in S3 after upload' && exit 1)`,
-  ];
-  if (!recipient) {
-    if (backup.encryptedOnly) {
-      throw new Error(ENCRYPTION_KEY_MISSING);
-    }
-    return upload(archive).join(' && ');
-  }
+export function encryptCommands(backup: BackupTarget, fileName: string): string {
+  const archive = `/tmp/${fileName}.tar.gz`;
   const encrypted = `${archive}${ENCRYPTED_SUFFIX}`;
   return [
-    ...(backup.encryptedOnly ? [] : upload(archive)),
     `echo 'Encrypting archive...'`,
     // .part until age is done, so an existing .age file is always complete
-    `(/tmp/${fileName}.age-bin -r ${recipient} -o /tmp/${encrypted}.part /tmp/${archive} 2>&1 && mv /tmp/${encrypted}.part /tmp/${encrypted} && echo 'Archive encrypted' || (echo 'Encryption failed' && exit 1))`,
+    `(/tmp/${fileName}.age-bin -r ${parseAgeRecipient(backup.ageRecipient)} -o ${encrypted}.part ${archive} 2>&1 && mv ${encrypted}.part ${encrypted} && echo 'Archive encrypted' || (echo 'Encryption failed' && exit 1))`,
     // frees the space of the unencrypted archive before the upload
-    `rm -f /tmp/${archive}`,
-    ...upload(encrypted),
+    `rm -f ${archive}`,
   ].join(' && ');
 }
 
 /**
- * Runs a script in a container with the S3 credentials as environment variables of that one process.
- *
- * `-e NAME` without a value takes the value from the environment of the docker client. The credentials therefore appear
- * neither in the process list nor in ~/.aws of the container, where `aws configure set` had left them.
+ * Runs a script in a container.
  *
  * With `ageFor` (the file name of a backup) the age binary is written to `/tmp/<ageFor>.age-bin` before the script runs.
  */
-export function dockerExecS3(
+export function dockerExec(
   dockerId: string,
   script: string,
-  backup: BackupTarget,
   options: { ageFor?: string; asRoot?: boolean } = {},
 ): ChildProcess {
-  const withAge = !!options.ageFor && !!parseAgeRecipient(backup.ageRecipient);
+  const withAge = !!options.ageFor;
   const ageBinary = withAge ? openSync(process.env.AGE_BINARY || '/usr/local/bin/age', 'r') : undefined;
   const ageFile = `/tmp/${options.ageFor}.age-bin`;
   try {
@@ -121,26 +100,12 @@ export function dockerExecS3(
         'exec',
         ...(withAge ? ['-i'] : []),
         ...(options.asRoot ? ['-u', 'root'] : []),
-        '-e',
-        'AWS_ACCESS_KEY_ID',
-        '-e',
-        'AWS_SECRET_ACCESS_KEY',
-        '-e',
-        'AWS_DEFAULT_REGION',
         dockerId,
         'sh',
         '-c',
         withAge ? `cat > ${ageFile}; chmod 700 ${ageFile}; ${script}` : script,
       ],
-      {
-        env: {
-          ...process.env,
-          AWS_ACCESS_KEY_ID: backup.key || '',
-          AWS_DEFAULT_REGION: backup.region || '',
-          AWS_SECRET_ACCESS_KEY: backup.secret || '',
-        },
-        stdio: [withAge ? ageBinary : 'ignore', 'pipe', 'pipe'],
-      },
+      { stdio: [withAge ? ageBinary : 'ignore', 'pipe', 'pipe'] },
     );
   } finally {
     if (ageBinary !== undefined) {

@@ -46,6 +46,18 @@ onMounted(() => {
   }
 });
 
+// The first deploy gives a MongoDB without a login its credentials. Take them over, otherwise the next change in this
+// form would send them back empty.
+watch(
+  () => props.container?.basicAuth,
+  (current, previous) => {
+    if (current?.pw && !previous?.pw && !values.value?.basicAuth?.pw) {
+      setFieldValue('basicAuth' as any, { pw: current.pw, username: current.username } as any);
+      auth.value = true;
+    }
+  },
+);
+
 const basicAuthSchema = object({
   basicAuth: object({
     pw: string().required(),
@@ -71,6 +83,7 @@ const {
   isSubmitting,
   meta,
   setFieldTouched,
+  setFieldValue,
   validate,
 } = useForm({
   initialValues: props.container as any,
@@ -234,7 +247,14 @@ const buildImageOptions = computed(() => {
 
       <FormRow v-if="containerType === 'MONGO'">
         <template #label>Auth</template>
-        <template #help> Activate auth for your database</template>
+        <template #help>
+          Activate auth for your database. A new MongoDB without a login gets one on its first deploy. MongoDB creates
+          the user only in an empty database: for a database with data, create the user there first.
+          <template v-if="projectId">
+            A new database is reachable only in the network <code>dp-project-{{ projectId }}</code
+            >. Custom containers have to join it.
+          </template>
+        </template>
         <template #default>
           <BaseToggle v-model:active="auth" class="mx-auto" :disabled="disabled" />
         </template>

@@ -5,6 +5,7 @@ import { getStaticCompose } from '../../modules/container/types/container/compos
 import { getNodeImage } from '../../modules/container/types/container/images/node';
 import { getStaticImage } from '../../modules/container/types/container/images/static';
 import { addCustomComposeUpdateDefaults } from './custom-compose-update-config.helper';
+import { withProjectNetwork } from './project-network.helper';
 
 export interface RenderedBuildFiles {
   compose?: string;
@@ -20,14 +21,15 @@ export interface RenderedBuildFiles {
  * Standalone so that the drift check (scripts/build-files-drift) renders with the same code as the
  * builds, without starting the application.
  */
-export async function renderBuildFiles(container: Container): Promise<RenderedBuildFiles> {
+export async function renderBuildFiles(container: Container, projectNetwork?: string): Promise<RenderedBuildFiles> {
   const type = container.type ? container.type : container.kind;
+  const inProject = (compose: string) => (projectNetwork ? withProjectNetwork(compose, projectNetwork) : compose);
 
   switch (type) {
     case ContainerType.NODE:
-      return { compose: await getNodeCompose(container), dockerfile: await getNodeImage(container) };
+      return { compose: inProject(await getNodeCompose(container)), dockerfile: await getNodeImage(container) };
     case ContainerType.STATIC:
-      return { compose: await getStaticCompose(container), dockerfile: await getStaticImage(container) };
+      return { compose: inProject(await getStaticCompose(container)), dockerfile: await getStaticImage(container) };
     case ContainerType.CUSTOM:
       return {
         compose: container.customDockerCompose ? addCustomComposeUpdateDefaults(container.customDockerCompose) : undefined,

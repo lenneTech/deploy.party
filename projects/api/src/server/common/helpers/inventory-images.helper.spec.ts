@@ -203,8 +203,11 @@ describe('inventory images', () => {
       expect(await images('PLAUSIBLE')).toEqual([
         'postgres:16-alpine',
         'clickhouse/clickhouse-server:24.12-alpine',
-        'ghcr.io/plausible/community-edition:v3.1.0',
+        'ghcr.io/plausible/community-edition:v3.2.2',
       ]);
+      // deploy() stores `latest` for services without a version
+      expect((await images('PLAUSIBLE', 'latest')).at(-1)).toBe('ghcr.io/plausible/community-edition:v3.2.2');
+      expect((await images('PLAUSIBLE', 'v3.2.3')).at(-1)).toBe('ghcr.io/plausible/community-edition:v3.2.3');
       expect(await images('ADMINER')).toEqual(['dockette/adminer:full']);
       expect(await images('MONGO_EXPRESS', '1.0.2')).toEqual(['mongo-express:1.0.2']);
       expect(await images('REDIS_UI')).toEqual(['patrikx3/p3x-redis-ui:latest']);

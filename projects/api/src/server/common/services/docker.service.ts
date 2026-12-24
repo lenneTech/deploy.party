@@ -41,13 +41,14 @@ import { getMongoCompose } from "../../modules/container/types/database/compose/
 import { getAdminer } from "../../modules/container/types/service/adminer/compose";
 import { getDirectus } from "../../modules/container/types/service/directus/compose";
 import { getMongoExpress } from "../../modules/container/types/service/mongo-express/compose";
-import { getPlausible } from "../../modules/container/types/service/plausible/compose";
+import { getPlausible, getPlausibleVersion } from "../../modules/container/types/service/plausible/compose";
 import { getChouseUi } from "../../modules/container/types/service/chouse-ui/compose";
 import { getClickhouseUi } from "../../modules/container/types/service/clickhouse-ui/compose";
 import { getRedisUi } from "../../modules/container/types/service/redis-ui/compose";
 import { getRocketAdmin } from "../../modules/container/types/service/rocketadmin/compose";
 import { getBuildContextDockerignore } from "../helpers/build-context-dockerignore.helper";
 import { BuildFileChange, writeBuildFile } from "../helpers/build-files.helper";
+import { withProjectNetwork } from "../helpers/project-network.helper";
 import { RenderedBuildFiles, renderBuildFiles } from "../helpers/render-build-files.helper";
 import { addCustomComposeUpdateDefaults } from "../helpers/custom-compose-update-config.helper";
 import {
@@ -112,7 +113,7 @@ export class DockerService {
    * them has side effects (generated secrets), so they stay out on purpose.
    */
   async renderBuildFiles(container: Container): Promise<RenderedBuildFiles> {
-    return renderBuildFiles(container);
+    return renderBuildFiles(container, await this.containerService.getProjectNetwork(container));
   }
 
   /**
@@ -298,8 +299,8 @@ CLICKHOUSE_DATABASE_URL=http://plausible_events_db:8123/plausible
 # Tmp directory
 TMPDIR=/var/lib/plausible/tmp
 
-# Registration (set to invite_only to disable public registration)
-DISABLE_REGISTRATION=false
+# Registration (invite_only: only the first user can register, everyone else needs an invitation)
+DISABLE_REGISTRATION=invite_only
 
 # SMTP Configuration (replace with your SMTP settings)
 MAILER_EMAIL=hello@example.com
@@ -325,6 +326,11 @@ SMTP_HOST_SSL_ENABLED=true
 
     if (!compose) {
       return;
+    }
+
+    const projectNetwork = type === ContainerType.CUSTOM ? undefined : await this.containerService.getProjectNetwork(container);
+    if (projectNetwork) {
+      compose = withProjectNetwork(compose, projectNetwork, container.isolated);
     }
 
     await fs.writeFile(`${this.getPath(container)}/docker-compose.yml`, compose);
@@ -367,7 +373,7 @@ SMTP_HOST_SSL_ENABLED=true
 
   async clonePlausibleRepo(container: Container) {
     const repoPath = `${this.getPath(container)}/plausible-ce`;
-    const version = container.buildImage || 'v3.1.0';
+    const version = getPlausibleVersion(container);
 
     try {
       await fs.access(repoPath);
@@ -493,7 +499,35 @@ SMTP_HOST_SSL_ENABLED=true
     return [];
   }
 
+  /**
+   * Creates the network of the project when it is missing and lets applications join it. Right before every deploy,
+   * because the hourly cleanup removes networks that nothing uses at that moment.
+   */
+  async ensureProjectNetwork(container: Container): Promise<void> {
+    const network = await this.containerService.getProjectNetwork(container);
+    if (!network) {
+      return;
+    }
+    const driver = envConfig.dockerSwarm ? 'overlay' : 'bridge';
+    const { exitCode, stderr } = await execa('docker', ['network', 'create', `--driver=${driver}`, network], { reject: false });
+    if (exitCode !== 0 && !/already exists/.test(stderr)) {
+      throw new Error(`Network ${network} could not be created: ${stderr}`);
+    }
+
+    // A build by webhook keeps the compose file on disk unless NSC__REFRESH_BUILD_FILES is set. Without this step an
+    // application from before the project networks would not find a new database of its project.
+    if ([ContainerType.NODE, ContainerType.STATIC].includes(container.type as ContainerType)) {
+      const file = `${this.getPath(container)}/docker-compose.yml`;
+      const compose = await fs.readFile(file, 'utf8');
+      const joined = withProjectNetwork(compose, network);
+      if (joined !== compose) {
+        await fs.writeFile(file, joined);
+      }
+    }
+  }
+
   async deploy(container: Container): Promise<string | null> {
+    await this.ensureProjectNetwork(container);
     const configExist = await this.fileService.checkConfigExist(container);
 
     const { stdout: containers } = await execa(

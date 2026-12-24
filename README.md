@@ -190,6 +190,20 @@ Default credentails are:
 10. Enter ports
 11. Start the container
 
+### Databases: login and network
+
+A new MongoDB gets a random login on its first deploy, unless you enter your own before. You find it in the form of the database. Use it in the connection string with `authSource=admin`. Databases that already ran keep their state: MongoDB creates the user only in an empty database, so switching on auth later locks everybody out unless you create the user there first.
+
+A new database is reachable only for the containers of its project, through the network `dp-project-<project id>`. Applications and services join it on their next deploy or build. A custom container with its own compose file joins it as an external network:
+
+```yaml
+networks:
+  dp-project-<project id>:
+    external: true
+```
+
+Uploading a dump keeps the users of the target database, so its login stays valid.
+
 ## Helpful commands
 
 ### Restart traefik

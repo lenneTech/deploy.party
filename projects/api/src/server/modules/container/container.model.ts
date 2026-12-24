@@ -372,6 +372,13 @@ export class Container extends PersistenceModel {
   @Prop({ default: [] })
   additionalNetworks?: string[] = undefined;
 
+  /**
+   * Database that joins only the network of its project, set on its first deploy (see project-network.helper).
+   * Internal, not part of the GraphQL API.
+   */
+  @Prop({ type: Boolean })
+  isolated?: boolean = undefined;
+
   @Restricted(RoleEnum.S_EVERYONE)
   @Field(() => String, {
     description: 'Default server for Adminer login',

@@ -1,5 +1,16 @@
 import { Container } from "../../../container.model";
 
+/** Below 3.2.1: remote code execution without login (CVE-2026-8467), below 3.2.2: with a Plugins API token (GHSA-g297-gc38-5wjr). */
+export const PLAUSIBLE_DEFAULT_VERSION = 'v3.2.2';
+
+/**
+ * Tag of the image and branch of plausible/community-edition. ContainerService.deploy() stores `latest` for services
+ * without a version, but that repository has no such branch and the clone would fail.
+ */
+export function getPlausibleVersion(container: Pick<Container, 'buildImage'>): string {
+  return !container.buildImage || container.buildImage === 'latest' ? PLAUSIBLE_DEFAULT_VERSION : container.buildImage;
+}
+
 export function getPlausible(container: Container, basePath: string): string {
   // Additional networks configuration
   const additionalNetworks = container.additionalNetworks || [];
@@ -58,7 +69,7 @@ services:
         window: 120s
 
   plausible:
-    image: ghcr.io/plausible/community-edition:${container.buildImage || 'v3.1.0'}
+    image: ghcr.io/plausible/community-edition:${getPlausibleVersion(container)}
     command: sh -c "sleep 15 && /entrypoint.sh db createdb && /entrypoint.sh db migrate && /entrypoint.sh run"
     depends_on:
       - plausible_db
