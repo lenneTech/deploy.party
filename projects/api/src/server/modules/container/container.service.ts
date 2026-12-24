@@ -1,5 +1,6 @@
 import {CrudService, getObjectIds, getStringIds, ServiceOptions} from '@lenne.tech/nest-server';
 import {
+  BadRequestException,
   BeforeApplicationShutdown,
   forwardRef,
   Inject,
@@ -28,6 +29,7 @@ import {
   marksContainerDeployed,
   RunningContainersHealth
 } from "./helpers/container-health.helper";
+import { initialMongoCredentials, removesMongoCredentials } from '../../common/helpers/mongo-auth.helper';
 import { getContainerSource } from './helpers/container-source.helper';
 
 /**
@@ -186,6 +188,12 @@ export class ContainerService extends CrudService<Container> implements OnApplic
   }
 
   override async update(id: string, input: any, serviceOptions?: ServiceOptions): Promise<Container> {
+    if (input.basicAuth !== undefined && removesMongoCredentials(await this.getForce(id), input)) {
+      throw new BadRequestException(
+        'The login of a deployed MongoDB cannot be removed, the database would be open to every service in its network.'
+      );
+    }
+
     if (!input.lastDeployedAt && !input.lastLogsFrom) {
       input.lastEditedAt = new Date();
     }
@@ -256,6 +264,13 @@ export class ContainerService extends CrudService<Container> implements OnApplic
     if (container.kind === ContainerKind.DATABASE && !container.buildImage) {
       await this.update(containerId, { buildImage: 'latest' });
       container.buildImage = 'latest';
+    }
+
+    // A new MongoDB never starts without a login, every service in its network could read it otherwise
+    const mongoCredentials = initialMongoCredentials(container);
+    if (mongoCredentials) {
+      await this.update(containerId, { basicAuth: mongoCredentials });
+      container.basicAuth = mongoCredentials;
     }
 
     if (!(await this.fileService.checkProjectExist(container))) {

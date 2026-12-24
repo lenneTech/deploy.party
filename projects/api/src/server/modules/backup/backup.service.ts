@@ -28,6 +28,7 @@ import {mkdtemp, open, rm} from "fs/promises";
 import {tmpdir} from "os";
 import {dirname, join} from "path";
 import {encryptCommands, ENCRYPTION_KEY_MISSING, encryptionTmpFiles, isEncryptedKey, parseAgeRecipient} from "../../common/helpers/backup-encryption.helper";
+import {MONGO_AUTH_ARGS} from "../../common/helpers/mongo-auth.helper";
 import {downloadToFile, runInContainer, uploadFromContainer} from "../../common/helpers/backup-transfer.helper";
 
 /**
@@ -350,7 +351,8 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
 
     if (container.kind === ContainerKind.DATABASE) {
       if (container.type === DatabaseType.MONGO) {
-        await execa(`docker exec ${dockerId} sh -c "mongodump --uri=\"mongodb://localhost:27017\" --out=\"/tmp/${fileName}\" -v"`, {shell: true});
+        // Without a shell on the host: the container expands MONGO_AUTH_ARGS
+        await execa('docker', ['exec', dockerId, 'sh', '-c', `mongodump --uri="mongodb://localhost:27017" ${MONGO_AUTH_ARGS} --out="/tmp/${fileName}" -v`]);
         await execa(`docker exec ${dockerId} sh -c "cd /tmp && tar -zcvf ${fileName}.tar.gz ${fileName}"`, {shell: true});
         await execa(`mkdir -p ${envConfig.projectsDir}/backups`, {shell: true});
         await execa(`docker cp ${dockerId}:/tmp/${fileName}.tar.gz ${envConfig.projectsDir}/backups/${fileName}.tar.gz`, {shell: true});
@@ -427,7 +429,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
       tmpFiles = this.tmpFiles(backup, fileName, `/tmp/${fileName}`);
       commands = [
         `echo 'Start dumping'`,
-        `mongodump --uri="mongodb://localhost:27017" --out="/tmp/${fileName}"`,
+        `mongodump --uri="mongodb://localhost:27017" ${MONGO_AUTH_ARGS} --out="/tmp/${fileName}"`,
         `echo 'Start zipping'`,
         `tar -zcvf /tmp/${fileName}.tar.gz /tmp/${fileName}`,
       ];
@@ -595,7 +597,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
       case 'mongodb':
         commands = [
           `echo 'Start dumping'`,
-          `mongodump --uri="mongodb://localhost:27017" --out="/tmp/${fileName}" || dp_failed='database dump'`,
+          `mongodump --uri="mongodb://localhost:27017" ${MONGO_AUTH_ARGS} --out="/tmp/${fileName}" || dp_failed='database dump'`,
           `echo 'Start zipping'`,
           `tar -zcvf /tmp/${fileName}.tar.gz /tmp/${fileName} || dp_failed="\${dp_failed:-packing}"`,
           dumpOk,
@@ -786,7 +788,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     if (container.type === DatabaseType.MONGO) {
       commands = [
         `tar -xvf /tmp/${key}`,
-        `mongorestore --drop --uri="mongodb://localhost:27017" /tmp/${key.replace(`${folderName}/`, '').replace('.tar.gz', '')}`,
+        `mongorestore --drop --uri="mongodb://localhost:27017" ${MONGO_AUTH_ARGS} /tmp/${key.replace(`${folderName}/`, '').replace('.tar.gz', '')}`,
         `rm -rf /tmp/${folderName}`,
         `rm -rf /tmp/${key}`,
         `rm -rf /tmp/${key.replace('.tar.gz', '')}`,
@@ -1025,7 +1027,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
       if (container.type === DatabaseType.MONGO) {
         await execa(`docker cp ${envConfig.projectsDir}/backups/backup.tar.gz ${dockerId}:/tmp/backup.tar.gz`, {shell: true});
         await execa(`docker exec ${dockerId} sh -c "mkdir -p /tmp/backup && tar -xvf /tmp/backup.tar.gz -C /tmp/backup --strip-components=1"`, {shell: true});
-        await execa(`docker exec ${dockerId} sh -c "mongorestore --drop --uri=\"mongodb://localhost:27017\" /tmp/backup"`, {shell: true});
+        await execa('docker', ['exec', dockerId, 'sh', '-c', `mongorestore --drop --uri="mongodb://localhost:27017" ${MONGO_AUTH_ARGS} /tmp/backup`]);
         await execa(`docker exec ${dockerId} sh -c "rm -rf /tmp/backup"`, {shell: true});
         await execa(`docker exec ${dockerId} sh -c "rm -rf /tmp/backup.tar.gz"`, {shell: true});
         await execa(`rm -rf ${envConfig.projectsDir}/backups/backup.tar.gz`, {shell: true});
