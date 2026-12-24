@@ -1,3 +1,11 @@
+## [2.25.1](https://github.com/lenneTech/deploy.party/compare/v2.25.0...v2.25.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **services:** keep Directus credentials when its env was emptied ([1b3ef2c](https://github.com/lenneTech/deploy.party/commit/1b3ef2ceb4c40269bbe14de7328ef40d84d51424))
+* **services:** random start passwords for new services ([8729506](https://github.com/lenneTech/deploy.party/commit/87295062159929ac2a19e5e8a731da2af493e7bc))
+
 # [2.25.0](https://github.com/lenneTech/deploy.party/compare/v2.24.1...v2.25.0) (2026-12-24)
 
 
