@@ -18,10 +18,8 @@ const containerId = ref<string>(route.params.containerId ? (route.params.contain
 const { data, refresh } = await useAsyncGetContainerQuery({ id: containerId.value }, null);
 
 const container = computed(() => data.value || null);
-const dbUrl = computed(
-  () => `mongodb://${container.value.id}_${container.value.name.replace(/\s/g, '_')}:27017/YOUR_DB_NAME`,
-);
 const dbHost = computed(() => `${container.value.id}_${container.value.name.replace(/\s/g, '_')}`);
+const dbUrl = computed(() => mongoUrl(container.value.basicAuth?.pw));
 const disabled = computed<boolean>(() => !user.value.roles.includes('admin'));
 const configHidden = useConfigHidden();
 const tab = ref<string>('');
@@ -37,6 +35,13 @@ watch(
   },
   { immediate: true },
 );
+
+function mongoUrl(password?: null | string) {
+  const username = container.value.basicAuth?.username;
+  return username && password
+    ? `mongodb://${encodeURIComponent(username)}:${encodeURIComponent(password)}@${dbHost.value}:27017/YOUR_DB_NAME?authSource=admin`
+    : `mongodb://${dbHost.value}:27017/YOUR_DB_NAME`;
+}
 
 function copyUrl() {
   $copyToClipboard(dbUrl.value);
@@ -80,15 +85,15 @@ function copyUrl() {
 
     <div class="ps-5 flex-1 overflow-y-auto">
       <p v-if="configHidden" class="py-3 text-sm text-foreground">
-        Your role does not show environment variables, Basic Auth, Dockerfile and compose file. They are empty here, even
-        if they are set.
+        Your role does not show environment variables, Basic Auth, Dockerfile and compose file. They are empty here,
+        even if they are set.
       </p>
       <span
         v-if="container?.type === AllContainerTypes.MONGO"
         class="bg-background border rounded border-border hover:bg-hover text-foreground flex items-center p-2 font-light text-foreground/80 cursor-pointer hover:text-primary"
         @click="copyUrl()"
       >
-        {{ dbUrl }}
+        {{ mongoUrl(container?.basicAuth?.pw && '***') }}
       </span>
       <span
         v-if="container?.type === AllContainerTypes.MARIA_DB"
@@ -110,6 +115,7 @@ function copyUrl() {
         :container="container"
         :container-id="containerId"
         :disabled="disabled"
+        :project-id="$route.params.id as string"
       />
       <ServiceForm
         v-if="container?.kind === ContainerKind.SERVICE"
