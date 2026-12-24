@@ -15,6 +15,7 @@ import { promises as fs } from 'fs';
 import * as mongoose from 'mongoose';
 import envConfig from '../../config.env';
 import { classifyComposeDrift, classifyDockerfileDrift, FileDrift } from '../common/helpers/build-files-drift.helper';
+import { projectNetworkName } from '../common/helpers/project-network.helper';
 import { renderBuildFiles } from '../common/helpers/render-build-files.helper';
 import type { Container } from '../modules/container/container.model';
 import { ContainerKind } from '../modules/container/enums/container-kind.enum';
@@ -43,6 +44,7 @@ function format(drift: FileDrift): string {
 async function main(): Promise<number> {
   const connection = await mongoose.createConnection(envConfig.mongoose.uri).asPromise();
   const containers = connection.db.collection('containers');
+  const projects = connection.db.collection('projects');
   const registries = connection.db.collection('registries');
 
   const docs = await containers
@@ -77,7 +79,8 @@ async function main(): Promise<number> {
       // Same folder as DockerService.getPath.
       const source = getContainerSource(container, true);
       const folder = `${envConfig.projectsDir}/${container.id}${source ? `/${source}` : ''}`;
-      const rendered = await renderBuildFiles(container);
+      const project = await projects.findOne({ containers: { $in: [doc._id, String(doc._id)] } } as any);
+      const rendered = await renderBuildFiles(container, project ? projectNetworkName(String(project._id)) : undefined);
       const results: FileDrift[] = [];
 
       if (rendered.dockerfile) {

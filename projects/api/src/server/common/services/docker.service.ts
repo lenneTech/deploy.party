@@ -48,6 +48,7 @@ import { getRedisUi } from "../../modules/container/types/service/redis-ui/compo
 import { getRocketAdmin } from "../../modules/container/types/service/rocketadmin/compose";
 import { getBuildContextDockerignore } from "../helpers/build-context-dockerignore.helper";
 import { BuildFileChange, writeBuildFile } from "../helpers/build-files.helper";
+import { withProjectNetwork } from "../helpers/project-network.helper";
 import { RenderedBuildFiles, renderBuildFiles } from "../helpers/render-build-files.helper";
 import { addCustomComposeUpdateDefaults } from "../helpers/custom-compose-update-config.helper";
 import {
@@ -112,7 +113,7 @@ export class DockerService {
    * them has side effects (generated secrets), so they stay out on purpose.
    */
   async renderBuildFiles(container: Container): Promise<RenderedBuildFiles> {
-    return renderBuildFiles(container);
+    return renderBuildFiles(container, await this.containerService.getProjectNetwork(container));
   }
 
   /**
@@ -327,6 +328,11 @@ SMTP_HOST_SSL_ENABLED=true
       return;
     }
 
+    const projectNetwork = type === ContainerType.CUSTOM ? undefined : await this.containerService.getProjectNetwork(container);
+    if (projectNetwork) {
+      compose = withProjectNetwork(compose, projectNetwork, container.isolated);
+    }
+
     await fs.writeFile(`${this.getPath(container)}/docker-compose.yml`, compose);
   }
 
@@ -493,7 +499,24 @@ SMTP_HOST_SSL_ENABLED=true
     return [];
   }
 
+  /**
+   * Creates the network of the project when it is missing. Right before every deploy, because the hourly cleanup removes
+   * networks that nothing uses at that moment.
+   */
+  private async ensureProjectNetwork(container: Container): Promise<void> {
+    const network = await this.containerService.getProjectNetwork(container);
+    if (!network) {
+      return;
+    }
+    const driver = envConfig.dockerSwarm ? 'overlay' : 'bridge';
+    const { exitCode, stderr } = await execa('docker', ['network', 'create', `--driver=${driver}`, network], { reject: false });
+    if (exitCode !== 0 && !/already exists/.test(stderr)) {
+      throw new Error(`Network ${network} could not be created: ${stderr}`);
+    }
+  }
+
   async deploy(container: Container): Promise<string | null> {
+    await this.ensureProjectNetwork(container);
     const configExist = await this.fileService.checkConfigExist(container);
 
     const { stdout: containers } = await execa(

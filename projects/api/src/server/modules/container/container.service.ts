@@ -30,6 +30,7 @@ import {
   RunningContainersHealth
 } from "./helpers/container-health.helper";
 import { initialMongoCredentials, removesMongoCredentials } from '../../common/helpers/mongo-auth.helper';
+import { projectNetworkName, startsIsolated } from '../../common/helpers/project-network.helper';
 import { getContainerSource } from './helpers/container-source.helper';
 
 /**
@@ -201,6 +202,18 @@ export class ContainerService extends CrudService<Container> implements OnApplic
     return super.update(id, input, serviceOptions);
   }
 
+  /** Network of the project of a container, undefined for a container without project. */
+  async getProjectNetwork(container: Container): Promise<string | undefined> {
+    try {
+      return projectNetworkName(getStringIds((await this.projectService.getProjectByContainer(container)).id));
+    } catch (e) {
+      if (e instanceof NotFoundException) {
+        return undefined;
+      }
+      throw e;
+    }
+  }
+
   async setStatus(id: string, status: ContainerStatus) {
     return this.containerModel.updateOne({_id: id}, {status}).exec();
   }
@@ -271,6 +284,10 @@ export class ContainerService extends CrudService<Container> implements OnApplic
     if (mongoCredentials) {
       await this.update(containerId, { basicAuth: mongoCredentials });
       container.basicAuth = mongoCredentials;
+    }
+    if (startsIsolated(container)) {
+      await this.containerModel.updateOne({ _id: containerId }, { isolated: true }).exec();
+      container.isolated = true;
     }
 
     if (!(await this.fileService.checkProjectExist(container))) {

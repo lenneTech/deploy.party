@@ -1,7 +1,7 @@
 import { execFileSync } from 'child_process';
 import { initialMongoCredentials, MONGO_AUTH_ARGS, removesMongoCredentials } from './mongo-auth.helper';
 
-const mongo = { kind: 'DATABASE', type: 'MONGO' };
+const mongo = { kind: 'DATABASE', status: 'DRAFT', type: 'MONGO' };
 const basicAuth = { pw: 'secret', username: 'root' };
 
 describe('initialMongoCredentials', () => {
@@ -18,6 +18,7 @@ describe('initialMongoCredentials', () => {
 
   it.each([
     ['a database that was deployed before', { ...mongo, lastDeployedAt: new Date() }],
+    ['a running database without lastDeployedAt', { ...mongo, status: 'DEPLOYED' }],
     ['own credentials', { ...mongo, basicAuth }],
     ['MariaDB', { kind: 'DATABASE', type: 'MARIA_DB' }],
     ['an application', { kind: 'APPLICATION', type: 'NODE' }],

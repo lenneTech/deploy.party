@@ -1,6 +1,7 @@
 import { randomBytes } from 'crypto';
 import { ContainerKind } from '../../modules/container/enums/container-kind.enum';
 import { DatabaseType } from '../../modules/container/enums/database-type.enum';
+import { isFirstDeploy } from './project-network.helper';
 
 /**
  * Login arguments for mongodump, mongorestore and mongosh inside a MongoDB container. The shell in the container expands
@@ -14,6 +15,7 @@ interface MongoContainer {
   basicAuth?: { pw?: string; username?: string };
   kind?: string;
   lastDeployedAt?: Date;
+  status?: string;
   type?: string;
 }
 
@@ -27,7 +29,7 @@ const hasCredentials = (container: MongoContainer) => !!(container.basicAuth?.us
  * user only in an empty database, so a database that ran before keeps its state.
  */
 export function initialMongoCredentials(container: MongoContainer): { pw: string; username: string } | undefined {
-  if (!isMongo(container) || container.lastDeployedAt || hasCredentials(container)) {
+  if (!isMongo(container) || !isFirstDeploy(container) || hasCredentials(container)) {
     return undefined;
   }
   // Hex only: the value goes into YAML and connection strings unescaped
@@ -39,7 +41,7 @@ export function removesMongoCredentials(container: MongoContainer, input: Pick<M
   return (
     input.basicAuth !== undefined &&
     isMongo(container) &&
-    !!container.lastDeployedAt &&
+    !isFirstDeploy(container) &&
     hasCredentials(container) &&
     !hasCredentials(input)
   );

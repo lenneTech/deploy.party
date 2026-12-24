@@ -1,4 +1,5 @@
 import { addCustomComposeUpdateDefaults } from './custom-compose-update-config.helper';
+import { withoutProjectNetwork } from './project-network.helper';
 
 /**
  * Drift between the build files on disk and the ones deploy.party renders from the container
@@ -7,7 +8,7 @@ import { addCustomComposeUpdateDefaults } from './custom-compose-update-config.h
  *
  * - `unchanged`: the files are identical, the build changes nothing.
  * - `expected`: only what DEV-4068 adds (healthcheck, update and rollback settings) or a basic-auth
- *   label in the new hash format. Safe.
+ *   label in the new hash format, or the network of the project (additional, the shared one stays). Safe.
  * - `other`: anything else. Settings that were changed but never deployed, a file edited by hand on
  *   the server, or an older template. Each of these is settled before the instance is switched.
  * - `missing`: there is no file on disk yet.
@@ -57,6 +58,11 @@ export function classifyComposeDrift(disk: string | null, rendered: string, cust
 
   const notes: string[] = [];
   let expected = disk;
+  const withoutNetwork = withoutProjectNetwork(rendered);
+  if (!custom && withoutNetwork !== rendered && withoutProjectNetwork(disk) === disk) {
+    notes.push('network of the project added');
+    rendered = withoutNetwork;
+  }
   if (custom) {
     const withDefaults = addCustomComposeUpdateDefaults(disk);
     if (withDefaults !== disk) {
