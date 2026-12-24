@@ -155,10 +155,13 @@ export class DockerService {
         compose = await getMariaDBCompose(container);
         break;
       case ServiceType.DIRECTUS:
-        // generate key and secret
+        // generate key, secret and password; a service deployed before keeps the ones its database knows
         if (!container.env) {
-          const key = Array.from({ length: 36 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
-          const secret = Array.from({ length: 36 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
+          const previous = await fs.readFile(`${this.getPath(container)}/.env`, 'utf8').catch(() => '');
+          const previousValue = (name: string) => previous.match(new RegExp(`^[ \\t]*${name}=(.+)$`, 'm'))?.[1];
+          const key = previousValue('KEY') || randomBytes(32).toString('hex');
+          const secret = previousValue('SECRET') || randomBytes(32).toString('hex');
+          const adminPassword = previousValue('ADMIN_PASSWORD') || randomBytes(16).toString('hex');
           container.env = `
           KEY=${key}
           SECRET=${secret}
@@ -175,7 +178,7 @@ export class DockerService {
           REDIS=redis://cache:6379
 
           ADMIN_EMAIL=admin@directus.com
-          ADMIN_PASSWORD=d1r3ctu5
+          ADMIN_PASSWORD=${adminPassword}
 
           # Make sure to set this in production
           # (see https://docs.directus.io/self-hosted/config-options#general)
@@ -196,6 +199,8 @@ export class DockerService {
         if (!container.env) {
           const jwtSecret = randomBytes(32).toString('hex');
           const encryptionKey = randomBytes(32).toString('hex');
+          const encryptionSalt = randomBytes(32).toString('hex');
+          const adminPassword = randomBytes(16).toString('hex');
 
           container.env = `
 # Core Settings
@@ -205,7 +210,8 @@ NODE_ENV=production
 # Authentication & Security
 JWT_SECRET=${jwtSecret}
 RBAC_ENCRYPTION_KEY=${encryptionKey}
-RBAC_ADMIN_PASSWORD=admin123!
+RBAC_ENCRYPTION_SALT=${encryptionSalt}
+RBAC_ADMIN_PASSWORD=${adminPassword}
 
 # Database (SQLite by default)
 RBAC_DB_TYPE=sqlite
@@ -257,11 +263,13 @@ POSTGRES_PASSWORD=${postgresPassword}
         break;
       case ServiceType.MONGO_EXPRESS:
         if (!container.env) {
+          const basicAuthPassword = randomBytes(16).toString('hex');
+
           container.env = `
 ME_CONFIG_MONGODB_URL=mongodb://[CONTAINER_ID]_[CONTAINER_NAME]:27017/[DB_NAME]?ssl=false
 ME_CONFIG_BASICAUTH_ENABLED=true
-ME_CONFIG_BASICAUTH_USERNAME=USERNAME
-ME_CONFIG_BASICAUTH_PASSWORD=PASSWORD
+ME_CONFIG_BASICAUTH_USERNAME=admin
+ME_CONFIG_BASICAUTH_PASSWORD=${basicAuthPassword}
 ME_CONFIG_MONGODB_ENABLE_ADMIN=true
 ME_CONFIG_MONGODB_AUTH_USERNAME=
 ME_CONFIG_MONGODB_AUTH_PASSWORD=
