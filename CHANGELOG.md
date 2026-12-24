@@ -1,3 +1,21 @@
+# [2.25.0](https://github.com/lenneTech/deploy.party/compare/v2.24.1...v2.25.0) (2026-12-24)
+
+
+### Bug Fixes
+
+* **backup:** fail incomplete backups and restore in the background ([1cc987b](https://github.com/lenneTech/deploy.party/commit/1cc987b1d173f2542e4b001b9877ae924401751f))
+* **backup:** notice stalled downloads, skipped runs and missing services ([b734aa2](https://github.com/lenneTech/deploy.party/commit/b734aa25d9550878cad4a0cd1fb980e14951c808))
+* **backup:** upload backups from the API instead of the container ([fea278c](https://github.com/lenneTech/deploy.party/commit/fea278c6bd90a2403164051eba4b019f6090b580))
+* **database:** keep the login on import and let older applications find new databases ([3ea216e](https://github.com/lenneTech/deploy.party/commit/3ea216eda73b4376f192248753571f60cb8f062d))
+* **plausible:** install 3.2.2 by default and keep registration closed ([1fafe88](https://github.com/lenneTech/deploy.party/commit/1fafe88571a8bcfbc5dbebb53e79d1ad5240da19))
+
+
+### Features
+
+* **database:** copy the MongoDB connection string with the login ([24b7b3c](https://github.com/lenneTech/deploy.party/commit/24b7b3ccc6190ea3fcf2dc0494ba2e2631a80936))
+* **database:** give new MongoDB containers a login and use it for backups ([9b5e73e](https://github.com/lenneTech/deploy.party/commit/9b5e73edba20ffd1f188e1067a914679d3858ee6))
+* **network:** give every project its own network and keep new databases in it ([b3fffe9](https://github.com/lenneTech/deploy.party/commit/b3fffe999e8c48b5b66be337e93cb1a209512035))
+
 ## [2.24.1](https://github.com/lenneTech/deploy.party/compare/v2.24.0...v2.24.1) (2026-12-23)
 
 
