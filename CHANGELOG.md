@@ -1,3 +1,14 @@
+## [2.25.2](https://github.com/lenneTech/deploy.party/compare/v2.25.1...v2.25.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* **install:** current Traefik, MongoDB and Redis for new installations ([ddf0058](https://github.com/lenneTech/deploy.party/commit/ddf0058c624fbb7edf0c36f4e1cbfb6ee3095ca4))
+* **install:** wait for the containers to start ([9d8b67b](https://github.com/lenneTech/deploy.party/commit/9d8b67b984f1050a4c4e689029ecdfd98ee20860))
+* log output display ([3d3cc75](https://github.com/lenneTech/deploy.party/commit/3d3cc7572680dad21af0eaf19a084324b92d09a3))
+* quieter startup ([d796f09](https://github.com/lenneTech/deploy.party/commit/d796f090a61da1a2c849196260a151daf25cda15))
+* run reconfigure.sh and update.sh from any directory ([8f33ff6](https://github.com/lenneTech/deploy.party/commit/8f33ff62cabf152ea5ca38e36349843c6450da36))
+
 ## [2.25.1](https://github.com/lenneTech/deploy.party/compare/v2.25.0...v2.25.1) (2026-12-24)
 
 
