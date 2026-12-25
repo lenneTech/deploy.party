@@ -3,6 +3,9 @@
 # Exit in case of error
 set -e
 
+# .env and docker-compose.yml sit next to this script, whatever directory it is called from
+cd "$(dirname "$0")"
+
 echo "Load .env file"
 # Load local .env
 if [ -f .env ]; then

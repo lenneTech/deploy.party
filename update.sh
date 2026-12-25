@@ -3,6 +3,9 @@
 # Exit in case of error
 set -e
 
+# .env and docker-compose.yml sit next to this script, whatever directory it is called from
+cd "$(dirname "$0")"
+
 echo "Load .env file"
 # Load local .env
 if [ -f .env ]; then
@@ -33,7 +36,8 @@ BAR_LENGTH=50
 
 while true; do
     CONTAINER_ID=$(docker ps --filter "ancestor=ghcr.io/lennetech/deploy.party/app:latest" --format "{{.ID}}")
-    STATUS=$(docker inspect --format='{{.State.Health.Status}}' "$CONTAINER_ID" 2>/dev/null)
+    # No container yet counts as not ready, so the loop goes on until TIMEOUT
+    STATUS=$(docker inspect --format='{{.State.Health.Status}}' "$CONTAINER_ID" 2>/dev/null || true)
 
     if [ "$STATUS" = "healthy" ]; then
         PROGRESS=100
