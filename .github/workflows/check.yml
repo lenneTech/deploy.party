@@ -1,0 +1,60 @@
+# Checks a pull request before it is merged. A merge to main releases (ci.yml), so this is the last look before customers
+# get the images: it builds both images exactly as the release does and runs the API tests inside the built image.
+#
+# The job name `check` is what a merge can require. Runs without secrets and with a read-only token, also for forks.
+name: Check
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      mongo:
+        image: mongo:7
+        ports: ['27017:27017']
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Not the merge preview but the commit that was reviewed
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build API image
+        run: docker build -f Dockerfile-api -t check-api .
+      - name: API unit tests
+        run: docker run --rm check-api npx jest --coverage=false
+      - name: API end-to-end tests
+        # The secrets are throwaway values for this run
+        run: |
+          docker run --rm --network host \
+            -e NSC__ENV=Local \
+            -e NSC__PORT=3000 \
+            -e NSC__PROJECTS_DIR=./projects \
+            -e NSC__DOCKER_SWARM=false \
+            -e NSC__BUILD_CONCURRENCY=1 \
+            -e NSC__ENABLE_METRICS=false \
+            -e NSC__JWT__SECRET="$(openssl rand -hex 32)" \
+            -e NSC__JWT__REFRESH__RENEWAL=true \
+            -e NSC__JWT__REFRESH__SECRET="$(openssl rand -hex 32)" \
+            -e NSC__MONGOOSE__URI=mongodb://127.0.0.1/deploy-party-check \
+            -e NSC__REDIS__HOST=127.0.0.1 \
+            -e NSC__REDIS__PORT=6379 \
+            -e NSC__EMAIL__SMTP__HOST=127.0.0.1 \
+            check-api npm run test:e2e
+      - name: Build app image
+        run: docker build -f Dockerfile-app -t check-app .
