@@ -130,7 +130,7 @@ services:
         node ./dist/src/main.js
 
   redis:
-    image: redis:7.2
+    image: redis:7.2.17
     restart: always
     command: redis-server --save 20 1 --loglevel warning --requirepass ${NSC__REDIS__PASSWORD}
     env_file:
@@ -139,7 +139,7 @@ services:
       - redis:/data
 
   db:
-    image: mongo:5.0
+    image: mongo:7.0.50
     networks:
       - default
     env_file:

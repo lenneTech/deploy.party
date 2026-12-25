@@ -1,7 +1,13 @@
-import {getEnvironmentConfig, IServerOptions} from '@lenne.tech/nest-server';
+import {ConfigService, getEnvironmentConfig, IServerOptions} from '@lenne.tech/nest-server';
 import {join} from 'path';
 import {CronExpression} from "@nestjs/schedule";
 import * as dotenv from 'dotenv';
+
+/**
+ * Both server modules initialize the core module, so the ConfigService merges the same configuration twice. Do it quietly.
+ */
+const mergeConfig = ConfigService.mergeConfig.bind(ConfigService);
+ConfigService.mergeConfig = (data, options) => mergeConfig(data, {...options, warn: false});
 
 /**
  * Configuration for the different environments

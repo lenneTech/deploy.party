@@ -10,7 +10,6 @@ DATE=$(date +"%Y%m%d-%H%M%S")
 INSTALL_PATH="/var/opt/deploy-party"
 PROJECTS_PATH="/data"
 LOCAL_SETUP=0
-TRAEFIK_VERSION="v3"
 HOST_IP=$(hostname -I | cut -d ' ' -f 1)
 
 # Parse command line arguments
@@ -49,10 +48,6 @@ while [[ $# -gt 0 ]]; do
       shift
       shift
       ;;
-    --traefik-v2)
-      TRAEFIK_VERSION="v2"
-      shift
-      ;;
     -h|--help)
       echo "Usage: $0 [OPTIONS]"
       echo ""
@@ -63,13 +58,11 @@ while [[ $# -gt 0 ]]; do
       echo "  -e, --email EMAIL       Email for SSL certificates (required for non-local setup)"
       echo "      --username USER     Username for Traefik"
       echo "      --password PASS     Password for Traefik"
-      echo "      --traefik-v2        Use Traefik v2 (for rollback)"
       echo "  -h, --help              Show this help message"
       echo ""
       echo "Example:"
       echo "  $0 --local --name my-instance --username admin --password secret"
       echo "  $0 --name my-instance --url example.com --email admin@example.com --username admin --password secret"
-      echo "  $0 --name my-instance --url example.com --email admin@example.com --username admin --password secret --traefik-v2"
       exit 0
       ;;
     -*|--*)
@@ -88,6 +81,18 @@ set -- "${POSITIONAL_ARGS[@]}"
 if [ $OS_TYPE != "ubuntu" ] && [ $OS_TYPE != "debian" ]; then
     echo "This script only supports Ubuntu and Debian for now."
     exit
+fi
+
+# Never install over an existing instance: the files below are appended to, and a newer MongoDB does not start on old data
+DOCKER_VOLUMES=""
+if [ -x "$(command -v docker)" ]; then
+    DOCKER_VOLUMES=$(docker volume ls --format '{{.Name}}')
+fi
+if [ -e "$INSTALL_PATH/docker-compose.yml" ] || grep -qx 'deploy-party_data' <<< "$DOCKER_VOLUMES"; then
+    echo "deploy.party is already installed on this server. Nothing was changed."
+    echo "To update it, run: cd $INSTALL_PATH && sh update.sh"
+    echo "If that folder is missing, the volume deploy-party_data still holds the database of an earlier installation."
+    exit 1
 fi
 
 # Auto-detect production mode if URL and EMAIL are provided
@@ -179,25 +184,12 @@ systemctl restart docker
 echo "--------------------------------------------------------------------------------"
 echo "Download config files for deploy-party..."
 
-if [ "$TRAEFIK_VERSION" = "v2" ]; then
-  echo "Using legacy Traefik v2 configuration (for rollback)..."
-  if [ $LOCAL_SETUP != 0 ]; then
-    echo "Warning: Traefik v2 local configuration may not be maintained, use v3 instead"
-    curl "https://raw.githubusercontent.com/lenneTech/deploy.party/v2/docker-compose.traefik-local.yml" >> $INSTALL_PATH/docker-compose.traefik.yml
-    curl "https://raw.githubusercontent.com/lenneTech/deploy.party/v2/docker-compose.prod-local.yml" >> $INSTALL_PATH/docker-compose.yml
-  else
-    curl "https://raw.githubusercontent.com/lenneTech/deploy.party/v2/docker-compose.traefik.yml" >> $INSTALL_PATH/docker-compose.traefik.yml
-    curl "https://raw.githubusercontent.com/lenneTech/deploy.party/v2/docker-compose.prod.yml" >> $INSTALL_PATH/docker-compose.yml
-  fi
+if [ $LOCAL_SETUP != 0 ]; then
+  curl "https://raw.githubusercontent.com/lenneTech/deploy.party/main/docker-compose.traefik-local.yml" >> $INSTALL_PATH/docker-compose.traefik.yml
+  curl "https://raw.githubusercontent.com/lenneTech/deploy.party/main/docker-compose.prod-local.yml" >> $INSTALL_PATH/docker-compose.yml
 else
-  # Default v3 configuration
-  if [ $LOCAL_SETUP != 0 ]; then
-    curl "https://raw.githubusercontent.com/lenneTech/deploy.party/main/docker-compose.traefik-local.yml" >> $INSTALL_PATH/docker-compose.traefik.yml
-    curl "https://raw.githubusercontent.com/lenneTech/deploy.party/main/docker-compose.prod-local.yml" >> $INSTALL_PATH/docker-compose.yml
-  else
-    curl "https://raw.githubusercontent.com/lenneTech/deploy.party/main/docker-compose.traefik.yml" >> $INSTALL_PATH/docker-compose.traefik.yml
-    curl "https://raw.githubusercontent.com/lenneTech/deploy.party/main/docker-compose.prod.yml" >> $INSTALL_PATH/docker-compose.yml
-  fi
+  curl "https://raw.githubusercontent.com/lenneTech/deploy.party/main/docker-compose.traefik.yml" >> $INSTALL_PATH/docker-compose.traefik.yml
+  curl "https://raw.githubusercontent.com/lenneTech/deploy.party/main/docker-compose.prod.yml" >> $INSTALL_PATH/docker-compose.yml
 fi
 
 curl "https://raw.githubusercontent.com/lenneTech/deploy.party/main/reconfigure.sh" >> $INSTALL_PATH/reconfigure.sh
@@ -377,7 +369,8 @@ BAR_LENGTH=50
 
 while true; do
     CONTAINER_ID=$(docker ps --filter "ancestor=ghcr.io/lennetech/deploy.party/app:latest" --format "{{.ID}}")
-    STATUS=$(docker inspect --format='{{.State.Health.Status}}' "$CONTAINER_ID" 2>/dev/null)
+    # No container yet counts as not ready, so the loop goes on until TIMEOUT
+    STATUS=$(docker inspect --format='{{.State.Health.Status}}' "$CONTAINER_ID" 2>/dev/null || true)
 
     if [ "$STATUS" = "healthy" ]; then
         PROGRESS=100

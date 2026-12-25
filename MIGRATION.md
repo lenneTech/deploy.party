@@ -11,7 +11,7 @@ This guide helps you migrate your existing deploy.party installation from Traefi
 ## Important Information
 
 ### What Changes?
-- **Traefik image**: v2.11 → v3.5
+- **Traefik image**: v2.11 → v3.7
 - **Provider syntax**: `--providers.docker.swarmmode` → `--providers.swarm.endpoint=unix:///var/run/docker.sock`
 
 ### What Stays the Same?
@@ -255,13 +255,6 @@ export $(cat .env | grep -v '#' | awk '/=/ {print $1}')
 docker stack deploy -c docker-compose.traefik.yml traefik
 ```
 
-### Using install.sh with v2 flag
-```bash
-curl -fsSL https://raw.githubusercontent.com/lenneTech/deploy.party/main/install.sh -o install.sh
-chmod +x install.sh
-./install.sh --traefik-v2 [your other options...]
-```
-
 ---
 
 ## Troubleshooting
@@ -397,7 +390,7 @@ command:
 
 ### Traefik v3 Configuration
 ```yaml
-image: traefik:v3.5
+image: traefik:v3.7.23
 command:
   - --providers.swarm.endpoint=unix:///var/run/docker.sock
   - --providers.swarm.constraints=Label(`traefik.constraint-label`, `traefik-public`)

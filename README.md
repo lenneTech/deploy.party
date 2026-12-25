@@ -139,10 +139,8 @@ Traefik has basic auth lock and can be accessed with the `USERNAME` and `PASSWOR
 
 On **local setup**:
 - Deploy Party: [http://[IP]:3001](http://[IP]:3001)
-- Minio UI: [http://[IP]:3004](http://[IP]:9000)
 - Deploy Party API: [http://[IP]:3000](http://[IP]:3000)
 - Deploy Party Terminal API: [http://[IP]:3002](http://[IP]:3002)
-- Minio API: [http://[IP]:3003](http://[IP]:9001)
 
 ## First steps
 Default credentails are:  
