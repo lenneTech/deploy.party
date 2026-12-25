@@ -40,7 +40,8 @@ jobs:
       - name: Build API image
         run: docker build -f Dockerfile-api -t check-api .
       - name: API unit tests
-        run: docker run --rm check-api npx jest --coverage=false
+        # One after the other: two suites list and clean the same /tmp and break each other when they overlap
+        run: docker run --rm check-api npx jest --coverage=false --runInBand
       - name: API end-to-end tests
         # Left out: server, file and project. They are untouched from the project template and sign users up without a login,
         # which this API has never allowed, so they always fail. Every other suite counts, new ones included.
