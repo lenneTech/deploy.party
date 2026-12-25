@@ -41,7 +41,10 @@ jobs:
       - name: API end-to-end tests
         # The secrets are throwaway values for this run
         run: |
+          VAPID="$(docker run --rm check-api npx web-push generate-vapid-keys --json)"
           docker run --rm --network host \
+            -e NSC__WEB_PUSH__PUBLIC_KEY="$(jq -r .publicKey <<<"$VAPID")" \
+            -e NSC__WEB_PUSH__PRIVATE_KEY="$(jq -r .privateKey <<<"$VAPID")" \
             -e NSC__ENV=Local \
             -e NSC__PORT=3000 \
             -e NSC__PROJECTS_DIR=./projects \
