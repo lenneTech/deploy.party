@@ -132,8 +132,8 @@ function scrollDown() {
                 ? 'text-primary-600'
                 : undefined
         "
-        v-html="prepareLog.logLine"
-      ></span>
+        >{{ prepareLog.logLine }}</span
+      >
     </span>
     <span v-if="running" class="ms-4 w-full flex gap-2">
       <span class="text-xl animate-pulse duration-200">.</span>

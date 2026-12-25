@@ -73,3 +73,5 @@ jobs:
             --testPathIgnorePatterns 'tests/(server|file|project)\.e2e-spec\.ts$'
       - name: Build app image
         run: docker build -f Dockerfile-app -t check-app .
+      - name: App unit tests
+        run: docker run --rm check-app npx vitest run
