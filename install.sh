@@ -369,7 +369,8 @@ BAR_LENGTH=50
 
 while true; do
     CONTAINER_ID=$(docker ps --filter "ancestor=ghcr.io/lennetech/deploy.party/app:latest" --format "{{.ID}}")
-    STATUS=$(docker inspect --format='{{.State.Health.Status}}' "$CONTAINER_ID" 2>/dev/null)
+    # No container yet counts as not ready, so the loop goes on until TIMEOUT
+    STATUS=$(docker inspect --format='{{.State.Health.Status}}' "$CONTAINER_ID" 2>/dev/null || true)
 
     if [ "$STATUS" = "healthy" ]; then
         PROGRESS=100
