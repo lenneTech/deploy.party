@@ -1,0 +1,75 @@
+# Checks a pull request before it is merged. A merge to main releases (ci.yml), so this is the last look before customers
+# get the images: it builds both images exactly as the release does and runs the API tests inside the built image.
+#
+# The job name `check` is what a merge can require. Runs without secrets and with a read-only token, also for forks.
+name: Check
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      mongo:
+        image: mongo:7
+        ports: ['27017:27017']
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+      mail:
+        image: axllent/mailpit:v1.35.1
+        ports: ['1025:1025']
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Not the merge preview but the commit that was reviewed
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build API image
+        run: docker build -f Dockerfile-api -t check-api .
+      - name: API unit tests
+        # One after the other: two suites list and clean the same /tmp and break each other when they overlap
+        run: docker run --rm check-api npx jest --coverage=false --runInBand
+      - name: API end-to-end tests
+        # Left out: server, file and project. They are untouched from the project template and sign users up without a login,
+        # which this API has never allowed, so they always fail. Every other suite counts, new ones included.
+        # The secrets are throwaway values for this run. The terminal tests ask Docker for a container that does not exist
+        run: |
+          VAPID="$(docker run --rm check-api npx web-push generate-vapid-keys --json)"
+          docker run --rm --network host -v /var/run/docker.sock:/var/run/docker.sock \
+            -e NSC__WEB_PUSH__PUBLIC_KEY="$(jq -r .publicKey <<<"$VAPID")" \
+            -e NSC__WEB_PUSH__PRIVATE_KEY="$(jq -r .privateKey <<<"$VAPID")" \
+            -e NSC__ENV=Local \
+            -e NSC__PORT=3000 \
+            -e NSC__PROJECTS_DIR=./projects \
+            -e NSC__DOCKER_SWARM=false \
+            -e NSC__BUILD_CONCURRENCY=1 \
+            -e NSC__ENABLE_METRICS=false \
+            -e NSC__JWT__SECRET="$(openssl rand -hex 32)" \
+            -e NSC__JWT__REFRESH__RENEWAL=true \
+            -e NSC__JWT__REFRESH__SECRET="$(openssl rand -hex 32)" \
+            -e NSC__MONGOOSE__URI=mongodb://127.0.0.1/deploy-party-check \
+            -e NSC__REDIS__HOST=127.0.0.1 \
+            -e NSC__REDIS__PORT=6379 \
+            -e NSC__EMAIL__SMTP__HOST=127.0.0.1 \
+            -e NSC__EMAIL__SMTP__PORT=1025 \
+            -e NSC__EMAIL__SMTP__SECURE=false \
+            -e NSC__EMAIL__DEFAULT_SENDER__EMAIL=check@example.org \
+            -e NSC__EMAIL__DEFAULT_SENDER__NAME=check \
+            -e NODE_ENV=local \
+            check-api npx jest --config jest-e2e.json --forceExit \
+            --testPathIgnorePatterns 'tests/(server|file|project)\.e2e-spec\.ts$'
+      - name: Build app image
+        run: docker build -f Dockerfile-app -t check-app .
