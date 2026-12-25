@@ -27,6 +27,9 @@ jobs:
       redis:
         image: redis:7-alpine
         ports: ['6379:6379']
+      mail:
+        image: axllent/mailpit:v1.35.1
+        ports: ['1025:1025']
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,10 +42,10 @@ jobs:
       - name: API unit tests
         run: docker run --rm check-api npx jest --coverage=false
       - name: API end-to-end tests
-        # The secrets are throwaway values for this run
+        # The secrets are throwaway values for this run. The terminal tests ask Docker for a container that does not exist
         run: |
           VAPID="$(docker run --rm check-api npx web-push generate-vapid-keys --json)"
-          docker run --rm --network host \
+          docker run --rm --network host -v /var/run/docker.sock:/var/run/docker.sock \
             -e NSC__WEB_PUSH__PUBLIC_KEY="$(jq -r .publicKey <<<"$VAPID")" \
             -e NSC__WEB_PUSH__PRIVATE_KEY="$(jq -r .privateKey <<<"$VAPID")" \
             -e NSC__ENV=Local \
@@ -58,6 +61,10 @@ jobs:
             -e NSC__REDIS__HOST=127.0.0.1 \
             -e NSC__REDIS__PORT=6379 \
             -e NSC__EMAIL__SMTP__HOST=127.0.0.1 \
+            -e NSC__EMAIL__SMTP__PORT=1025 \
+            -e NSC__EMAIL__SMTP__SECURE=false \
+            -e NSC__EMAIL__DEFAULT_SENDER__EMAIL=check@example.org \
+            -e NSC__EMAIL__DEFAULT_SENDER__NAME=check \
             check-api npm run test:e2e
       - name: Build app image
         run: docker build -f Dockerfile-app -t check-app .
