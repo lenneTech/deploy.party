@@ -7,7 +7,7 @@ import {Backup, BackupDocument} from './backup.model';
 import {BackupCreateInput} from './inputs/backup-create.input';
 import {BackupInput} from './inputs/backup.input';
 import {SchedulerRegistry} from "@nestjs/schedule";
-import {CronJob} from "cron";
+import {CronJob, CronTime} from "cron";
 import {DeleteObjectCommand, paginateListObjectsV2, S3Client} from "@aws-sdk/client-s3";
 import {ProjectService} from "../project/project.service";
 import {DockerService} from "../../common/services/docker.service";
@@ -140,7 +140,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     },
   ): Promise<void> {
     const {asRoot, dockerId, fileName, folderName, logPrefix = '', tmpFiles} = job;
-    const log = (line: string) => this.pushLog(getStringIds(backup.id), `${logPrefix}${line}`, { lastBackup: new Date() });
+    const log = (line: string) => this.pushLog(getStringIds(backup.id), `${logPrefix}${line}`);
     const run = (script: string, ageFor?: string) => runInContainer(dockerId, script, {
       ageFor,
       asRoot,
@@ -212,24 +212,51 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     }
   }
 
+  /** Checks the schedule as it will be stored, like checkEncryption: an invalid one would only fail after saving. */
+  private checkSchedule(input: BackupInput, stored?: Backup) {
+    const cronExpression = input.cronExpression === undefined ? stored?.cronExpression : input.cronExpression;
+    if (!(input.active ?? stored?.active) || !cronExpression) {
+      return;
+    }
+    try {
+      new CronTime(cronExpression, 'Europe/Berlin');
+    } catch (e) {
+      throw new BadRequestException(`Invalid cron expression: ${e.message}`);
+    }
+  }
+
+  /** Starts the cron job of a backup if it is active and has a cron expression. */
+  private schedule(backup: Backup) {
+    const id = getStringIds(backup.id);
+    if (!backup.active || !backup.cronExpression) {
+      console.debug(`CronJob for backup with id ${id} not initialized because it is not active or has no cron expression`);
+      return;
+    }
+    console.debug(`CronJob for backup with id ${id} initialized with ${backup.cronExpression}`);
+    this.schedulerRegistry.addCronJob(id, new CronJob(
+      backup.cronExpression,
+      () => {
+        this.runScheduled(backup);
+      },
+      null,
+      true,
+      'Europe/Berlin',
+      null,
+      false
+    ));
+  }
+
+  private unschedule(id: string) {
+    if (this.schedulerRegistry.doesExist('cron', id)) {
+      this.schedulerRegistry.deleteCronJob(id);
+    }
+  }
+
   async onApplicationBootstrap() {
     const backups = await this.findForce({filterQuery: {active: true}}, {populate: ['container']});
 
     for (const backup of backups) {
-      if (backup.cronExpression) {
-        console.debug(`CronJob for backup with id ${backup.id} initialized with ${backup.cronExpression}`);
-        this.schedulerRegistry.addCronJob(backup.id, new CronJob(
-          backup.cronExpression,
-          () => {
-            this.runScheduled(backup);
-          },
-          null,
-          true,
-          'Europe/Berlin',
-          null,
-          false
-        ));
-      }
+      this.schedule(backup);
     }
 
     await this.endInterruptedRestores();
@@ -259,6 +286,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
    */
   override async create(input: BackupCreateInput, serviceOptions?: ServiceOptions): Promise<Backup> {
     this.checkEncryption(input);
+    this.checkSchedule(input);
     const result = await this.find({filterQuery: {container: getStringIds(input.container)}});
 
     if (result.length) {
@@ -267,6 +295,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
 
     // Get new Backup
     const createdBackup = await super.create(input, serviceOptions);
+    this.schedule(createdBackup);
 
     // Inform subscriber
     if (serviceOptions?.pubSub === undefined || serviceOptions.pubSub) {
@@ -287,43 +316,22 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
   }
 
   override async update(id: string, input: BackupInput, serviceOptions?: ServiceOptions): Promise<Backup> {
+    const stored = await this.mainDbModel.findById(id).lean<Backup>().exec();
     if (input.ageRecipient !== undefined || input.encryptedOnly !== undefined) {
-      this.checkEncryption(input, await this.mainDbModel.findById(id).lean<Backup>().exec());
+      this.checkEncryption(input, stored);
     }
+    this.checkSchedule(input, stored);
     const backup = await super.update(id, input, serviceOptions);
+    this.unschedule(getStringIds(backup.id));
+    this.schedule(backup);
 
-    let cronjob;
-    try {
-      cronjob = this.schedulerRegistry.getCronJob(getStringIds(backup.id));
-    } catch (e) {
-      console.error(`no cron job found for backup ${backup.id}`);
-    }
+    return backup;
+  }
 
-    if (cronjob) {
-      try {
-        this.schedulerRegistry.deleteCronJob(getStringIds(backup.id));
-        console.debug(`Delete CronJob for Backup(${backup.id}) initialized with ${backup.cronExpression}`);
-      } catch (e) {
-        console.error(e);
-      }
-    }
-
-    if (backup.active) {
-      console.debug(`CronJob for backup with id ${backup.id} initialized with ${backup.cronExpression}`);
-      this.schedulerRegistry.addCronJob(backup.id, new CronJob(
-        backup.cronExpression,
-        () => {
-          this.runScheduled(backup);
-        },
-        null,
-        true,
-        'Europe/Berlin',
-        null,
-        false
-      ));
-    } else {
-      console.debug(`CronJob for backup with id ${backup.id} not initialized because it is not active`);
-    }
+  /** The schedule ends with the backup, otherwise the deleted backup would run on until the next restart. */
+  override async delete(id: string, serviceOptions?: ServiceOptions): Promise<Backup> {
+    const backup = await super.delete(id, serviceOptions);
+    this.unschedule(getStringIds(id));
 
     return backup;
   }
@@ -539,6 +547,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
         await this.pushLog(getStringIds(backup.id), `ERROR: not running and not backed up: ${missing.join(', ')}`);
         throw new Error(`Containers not running: ${missing.join(', ')}`);
       }
+      await this.pushLog(getStringIds(backup.id), 'Finished', { lastBackup: new Date() });
 
       if (additionalInfos?.callbackUrl) {
         const endTime = new Date().getTime();
@@ -619,7 +628,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
       script: commands.join(' ; '),
       tmpFiles: this.tmpFiles(backup, fileName, `/tmp/${fileName}`, `/tmp/${fileName}.sql`),
     });
-    await this.pushLog(getStringIds(backup.id), `[${fileName}] Finished ${dbType} backup`, { lastBackup: new Date() });
+    await this.pushLog(getStringIds(backup.id), `[${fileName}] Finished ${dbType} backup`);
   }
 
   async backupServiceVolume(backup: Backup, dockerId: string, fileName: string, path: string, folderName: string) {
@@ -643,7 +652,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
       script: commands.join(' && '),
       tmpFiles: this.tmpFiles(backup, fileName, `/tmp/${fileName}`),
     });
-    await this.pushLog(getStringIds(backup.id), `[${fileName}] Finished volume backup for ${path}`, { lastBackup: new Date() });
+    await this.pushLog(getStringIds(backup.id), `[${fileName}] Finished volume backup for ${path}`);
   }
 
   async backupVolume(backup: Backup) {
@@ -677,6 +686,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     const tmpFiles = this.tmpFiles(backup, fileName, `/tmp/${fileName}`);
     // Not awaited: the caller only starts the backup.
     this.storeArchive(backup, {dockerId, fileName, folderName, script: commands.join(' && '), tmpFiles})
+      .then(() => this.pushLog(getStringIds(backup.id), 'Finished', { lastBackup: new Date() }))
       .catch((e) => console.error(`Backup for ${container.name} failed: ${e.message}`));
   }
 
