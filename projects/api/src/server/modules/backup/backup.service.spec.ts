@@ -910,7 +910,7 @@ describe('BackupService: restore of a database or volume (SEC-169)', () => {
 
 describe('BackupService: schedule of a backup', () => {
   const crud = Object.getPrototypeOf(BackupService.prototype);
-  const input = { active: true, container: 'container-id', cronExpression: '0 3 * * *' };
+  const input = { active: true, container: 'container-id', cronExpression: '0 3 * * *', type: 'DATABASE' };
   const options = { pubSub: false } as any;
   let registry: SchedulerRegistry;
   let service: BackupService;
@@ -975,6 +975,50 @@ describe('BackupService: schedule of a backup', () => {
     stored = { id: 'backup-id', ...input };
     await service.onApplicationBootstrap();
     expect(schedules()).toEqual([['backup-id', '0 3 * * *', true]]);
+  });
+
+  describe('a volume backup without a path', () => {
+    const volume = { ...input, type: 'VOLUME' };
+    const refused = 'A volume backup needs a path';
+
+    it.each([
+      ['no path', volume],
+      ['an empty path', { ...volume, path: ' ' }],
+      // Stored as a volume backup, the default of the model
+      ['no type', { ...input, type: undefined }],
+    ])('is not created as active with %s', async (_name, data) => {
+      await expect(service.create(data as any, options)).rejects.toThrow(refused);
+      expect(stored).toBeUndefined();
+
+      await service.create({ ...data, active: false } as any, options);
+      expect(stored.active).toBe(false);
+    });
+
+    it.each([
+      ['switched on', { ...volume, active: false }, { active: true }],
+      ['changed to a volume backup', input, { type: 'VOLUME' }],
+      ['deprived of its path', { ...volume, path: '/data' }, { path: null }],
+    ])('is refused when an existing backup is %s', async (_name, before, change) => {
+      stored = { id: 'backup-id', ...before };
+      await expect(service.update('backup-id', change as any)).rejects.toThrow(refused);
+      expect(stored).toEqual({ id: 'backup-id', ...before });
+    });
+
+    it('is fine with a path, inactive or as another type', async () => {
+      await service.create({ ...volume, path: '/data' } as any, options);
+      await service.update('backup-id', { active: false, path: null } as any);
+      await service.update('backup-id', { active: true, type: 'DATABASE' } as any);
+      expect(stored).toMatchObject({ active: true, path: null, type: 'DATABASE' });
+    });
+
+    it('does not stop the start when it is already active, and can be switched off', async () => {
+      stored = { id: 'backup-id', ...volume };
+      await service.onApplicationBootstrap();
+      expect(schedules()).toHaveLength(1);
+
+      await service.update('backup-id', { active: false } as any);
+      expect(schedules()).toEqual([]);
+    });
   });
 
   it('starts the other backups when a stored cron expression is invalid', async () => {

@@ -225,6 +225,16 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     }
   }
 
+  /** Without a path every run of a volume backup fails, so it must not become active. Checks what will be stored. */
+  private checkPath(input: BackupInput, stored?: Backup) {
+    // A new backup without a type is stored as a volume backup, see the model
+    const type = input.type === undefined ? (stored ? stored.type : BackupType.VOLUME) : input.type;
+    const path = input.path === undefined ? stored?.path : input.path;
+    if ((input.active ?? stored?.active) && type === BackupType.VOLUME && !path?.trim()) {
+      throw new BadRequestException('A volume backup needs a path, without one it cannot be active');
+    }
+  }
+
   /** Starts the cron job of a backup if it is active and has a cron expression. */
   private schedule(backup: Backup) {
     const id = getStringIds(backup.id);
@@ -293,6 +303,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
   override async create(input: BackupCreateInput, serviceOptions?: ServiceOptions): Promise<Backup> {
     this.checkEncryption(input);
     this.checkSchedule(input);
+    this.checkPath(input);
     const result = await this.find({filterQuery: {container: getStringIds(input.container)}});
 
     if (result.length) {
@@ -327,6 +338,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
       this.checkEncryption(input, stored);
     }
     this.checkSchedule(input, stored);
+    this.checkPath(input, stored);
     const backup = await super.update(id, input, serviceOptions);
     this.unschedule(getStringIds(backup.id));
     this.schedule(backup);
