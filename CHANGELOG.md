@@ -1,3 +1,15 @@
+## [2.25.4](https://github.com/lenneTech/deploy.party/compare/v2.25.3...v2.25.4) (2026-12-26)
+
+
+### Bug Fixes
+
+* **backup:** keep starting when a stored cron expression is invalid ([15fcc5f](https://github.com/lenneTech/deploy.party/commit/15fcc5f1c1eff7a4c58845df4c39536888d7807d))
+* **backup:** list the stored backups once instead of after every save ([c68efb6](https://github.com/lenneTech/deploy.party/commit/c68efb62f1fa4dda271e26aa022bbd89f38d193e))
+* **backup:** offer existing backups for restore before the first successful run ([c6a9bd2](https://github.com/lenneTech/deploy.party/commit/c6a9bd2b6e8da109224220d2f5037997b277af49))
+* **backup:** refuse an active volume backup without a path ([c79facd](https://github.com/lenneTech/deploy.party/commit/c79facd1967ebebf0ad2e83336b304da3fb4cd7e))
+* **backup:** start the schedule of a new backup and date only successful runs ([4c0c966](https://github.com/lenneTech/deploy.party/commit/4c0c966a8647b04c67a817db0e8417e2fbe84b70))
+* **backup:** start with the right type and keep what is typed while saving ([eccb7ef](https://github.com/lenneTech/deploy.party/commit/eccb7efc1d211dc0d78e680a0f2e3f105faead0c))
+
 ## [2.25.3](https://github.com/lenneTech/deploy.party/compare/v2.25.2...v2.25.3) (2026-12-26)
 
 
