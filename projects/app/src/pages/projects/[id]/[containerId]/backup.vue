@@ -47,10 +47,6 @@ const { data: containerData, status: containerStatus } = await useAsyncGetContai
   false,
   { lazy: true },
 );
-const isInitialLoading = computed<boolean>(
-  () =>
-    (backupStatus.value === 'pending' && !data.value) || (containerStatus.value === 'pending' && !containerData.value),
-);
 const backup = computed<Backup>(() => data.value);
 const container = computed<Container>(() => containerData.value);
 const selectedBackup = ref(undefined);
@@ -148,7 +144,12 @@ const formSchema = toTypedSchema(
         is: true,
         then: (schema) => schema.required(),
       }),
-    path: string().nullable(),
+    path: string()
+      .nullable()
+      .when(['active', 'type'], {
+        is: (active: boolean, type: string) => active && type === BackupType.VOLUME,
+        then: (schema) => schema.required(),
+      }),
     region: string()
       .nullable()
       .when('active', {
@@ -170,15 +171,38 @@ const {
   isSubmitting,
   meta,
   resetForm,
+  setFieldValue,
   validate,
-} = useForm({
-  initialValues: {
+  values: formValues,
+} = useForm<Partial<BackupInput>>({
+  initialValues: storedValues(),
+  validationSchema: formSchema,
+});
+
+// Not while the first save reloads the backup: without the form its fields lose what was entered meanwhile
+const isInitialLoading = computed<boolean>(
+  () =>
+    !isSubmitting.value &&
+    ((backupStatus.value === 'pending' && !data.value) ||
+      (containerStatus.value === 'pending' && !containerData.value)),
+);
+
+// The values as they were last loaded or sent, everything that differs from them is not saved yet
+let savedValues = { ...formValues };
+
+function storedValues() {
+  return {
     ...backup.value,
     encryptedOnly: !!backup.value?.encryptedOnly,
     type: backup.value?.type || defaultBackupType.value,
-  },
-  validationSchema: formSchema,
-});
+  };
+}
+
+function unsavedFields() {
+  return (Object.keys(values.value) as (keyof BackupInput)[]).filter(
+    (field) => (values.value[field] ?? '') !== (savedValues[field] ?? ''),
+  );
+}
 
 // Show path field based on backup type (needs to be after form definition)
 const showPathField = computed(() => {
@@ -194,23 +218,20 @@ watchDebounced(
   { debounce: 800 },
 );
 
-watch(
-  () => backup.value,
-  () => {
-    resetForm({
-      values: {
-        ...backup.value,
-        encryptedOnly: !!backup.value?.encryptedOnly,
-        type: backup.value?.type || defaultBackupType.value,
-      },
-    });
-  },
-);
+// The default type too: the container may be loaded after the form was set up
+watch([backup, defaultBackupType], () => {
+  const unsaved = unsavedFields().map((field) => [field, values.value[field]] as const);
+  resetForm({ values: storedValues() });
+  savedValues = { ...formValues };
+  // Entered while the last change was being saved, the next save takes it along
+  unsaved.forEach(([field, value]) => setFieldValue(field, value));
+});
 
+// Without a last backup too: the bucket may hold older archives, and they are needed most when every new run fails
 watch(
-  () => backup.value?.lastBackup,
+  [() => backup.value?.id, () => backup.value?.lastBackup],
   async () => {
-    if (backup.value?.lastBackup) {
+    if (backup.value?.id) {
       const { data } = await useListBackupsQuery({ containerId: route.params.containerId as string }, null);
       if (data) {
         backupOptions.value = data.map((backup) => {
@@ -229,11 +250,12 @@ watch(
 async function submit() {
   await validate();
 
-  if (!values.value || isSubmitting.value || !meta.value.touched || !meta.value.valid) {
+  if (isSubmitting.value || !unsavedFields().length || !meta.value.valid) {
     return;
   }
 
   isSubmitting.value = true;
+  savedValues = { ...savedValues, ...values.value };
 
   if (backup.value?.id) {
     const { data, error } = await useUpdateBackupMutation(

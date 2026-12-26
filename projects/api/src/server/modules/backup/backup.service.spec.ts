@@ -71,6 +71,7 @@ jest.mock('../../common/services/docker.service', () => ({ DockerService: class 
 
 import { spawn, spawnSync } from 'child_process';
 import axios from 'axios';
+import { SchedulerRegistry } from '@nestjs/schedule';
 import { execa } from 'execa';
 import { partSizeFor } from '../../common/helpers/backup-transfer.helper';
 import { BackupService } from './backup.service';
@@ -120,6 +121,8 @@ describe('BackupService: /tmp of the backed-up container after a backup (DEV-439
   let seq = 0;
   let log: string[];
   let logFails: boolean;
+  /** The log lines that set the date of the last backup. */
+  let dated: string[];
 
   beforeEach(() => {
     work = mkdtempSync(join(tmpdir(), 'dp-backup-spec-'));
@@ -137,6 +140,7 @@ describe('BackupService: /tmp of the backed-up container after a backup (DEV-439
     mkdirSync(join(work, 'projects', containerId), { recursive: true });
     writeFileSync(join(work, 'projects', containerId, '.env'), 'MYSQL_USER=u\nMYSQL_PASSWORD=p\nMYSQL_DATABASE=d\n');
     log = [];
+    dated = [];
     logFails = false;
     Object.assign(mockS3, { clients: [], dir: s3Dir, fails: false, missingBytes: 0, uploads: [] });
     (axios.post as jest.Mock).mockReset();
@@ -174,6 +178,9 @@ describe('BackupService: /tmp of the backed-up container after a backup (DEV-439
               throw new Error('MongoDB not reachable');
             }
             log.push(...update.$push.log.$each);
+            if (update.$set?.lastBackup) {
+              dated.push(...update.$push.log.$each);
+            }
           },
         }),
       } as any,
@@ -470,6 +477,62 @@ describe('BackupService: /tmp of the backed-up container after a backup (DEV-439
       expect(files).toHaveBeenCalledTimes(1);
       expect(log.join('\n')).toContain('not running and not backed up: database');
       expect(axios.post).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ status: 'FAILED' }));
+    });
+  });
+
+  describe('the date of the last backup', () => {
+    let source: string;
+
+    beforeEach(() => {
+      source = join(work, 'uploads');
+      mkdirSync(source);
+      writeFileSync(join(source, 'image.jpg'), 'jpg');
+    });
+
+    /** A service backup whose files are always stored; `database` decides about the other part. */
+    async function runService(database: () => Promise<void>) {
+      const instance = service({ kind: 'SERVICE', type: 'DIRECTUS' });
+      (instance as any).dockerService.getServiceContainers = async () =>
+        ['database', 'directus'].map((name) => ({ ID: 'docker-id', Names: `x_${name}.1.y` }));
+      const storeFiles = instance.backupServiceVolume.bind(instance);
+      jest
+        .spyOn(instance, 'backupServiceVolume')
+        .mockImplementation((backup, dockerId, fileName, _path, folder) => storeFiles(backup, dockerId, fileName, source, folder));
+      jest.spyOn(instance, 'backupServiceDatabase').mockImplementation(database);
+      await instance.backup({ ...s3Backup, type: 'SERVICE' } as any);
+    }
+
+    const runs: [string, () => Promise<unknown>][] = [
+      ['DATABASE', () => runBackup({ kind: 'DATABASE', type: 'MONGO' }, { ...s3Backup, type: 'DATABASE' })],
+      ['VOLUME', () => runBackup({ kind: 'CUSTOM', type: 'CUSTOM' }, { ...s3Backup, path: source, type: 'VOLUME' })],
+      ['SERVICE', () => runService(async () => undefined)],
+    ];
+
+    it.each(runs)('is set once, at the end of a successful %s backup', async (_name, run) => {
+      await run();
+
+      expect(readdirSync(s3Dir)).toHaveLength(1);
+      expect(dated).toEqual(['Finished']);
+      expect(log.at(-1)).toBe('Finished');
+    });
+
+    it.each(runs)('stays as it is when a %s backup fails', async (_name, run) => {
+      mockS3.fails = true;
+      await run();
+
+      expect(log.join('\n')).toContain('Backup failed: S3 not reachable');
+      expect(dated).toEqual([]);
+    });
+
+    it('stays as it is when only a part of a service is backed up', async () => {
+      await runService(async () => {
+        throw new Error('dump failed');
+      });
+      // The files go on in the background after the database has failed.
+      await new Promise((resolve) => setTimeout(resolve, 500));
+
+      expect(readdirSync(s3Dir)).toHaveLength(1);
+      expect(dated).toEqual([]);
     });
   });
 
@@ -842,5 +905,179 @@ describe('BackupService: restore of a database or volume (SEC-169)', () => {
     await service.onApplicationBootstrap();
     expect(statuses).toEqual(['DEPLOYED']);
     expect(log.at(-1)).toContain('Restore interrupted by a restart');
+  });
+});
+
+describe('BackupService: schedule of a backup', () => {
+  const crud = Object.getPrototypeOf(BackupService.prototype);
+  const input = { active: true, container: 'container-id', cronExpression: '0 3 * * *', type: 'DATABASE' };
+  const options = { pubSub: false } as any;
+  let registry: SchedulerRegistry;
+  let service: BackupService;
+  let stored: Record<string, any> | undefined;
+
+  beforeEach(() => {
+    stored = undefined;
+    registry = new SchedulerRegistry();
+    crud.find = async () => (stored ? [stored] : []);
+    crud.findForce = async () => (stored?.active ? [stored] : []);
+    crud.create = async (data: any) => (stored = { id: 'backup-id', ...data });
+    crud.update = async (_id: string, data: any) => (stored = { ...stored, ...data });
+    crud.delete = async () => {
+      const deleted = stored;
+      stored = undefined;
+      return deleted;
+    };
+    service = new BackupService(
+      {} as any,
+      { findById: () => ({ lean: () => ({ exec: async () => stored }) }) } as any,
+      {} as any,
+      registry,
+      {} as any,
+      {} as any,
+      { findForce: async () => [] } as any,
+    );
+    jest.spyOn(console, 'debug').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    registry.getCronJobs().forEach((job) => job.stop());
+    for (const method of ['find', 'findForce', 'create', 'update', 'delete']) {
+      delete crud[method];
+    }
+    jest.restoreAllMocks();
+  });
+
+  const schedules = () => [...registry.getCronJobs()].map(([id, job]) => [id, job.cronTime.source, job.running]);
+
+  it('starts with the creation and runs this backup', async () => {
+    const created = await service.create(input as any, options);
+
+    expect(schedules()).toEqual([['backup-id', '0 3 * * *', true]]);
+    const backup = jest.spyOn(service, 'backup').mockResolvedValue(undefined);
+    await registry.getCronJob('backup-id').fireOnTick();
+    expect(backup).toHaveBeenCalledWith(created);
+  });
+
+  it.each([
+    ['inactive', { ...input, active: false }],
+    ['without a cron expression', { ...input, cronExpression: undefined }],
+  ])('does not start for a backup that is %s', async (_name, data) => {
+    await service.create(data as any, options);
+    expect(schedules()).toEqual([]);
+
+    await service.update('backup-id', data as any);
+    await service.onApplicationBootstrap();
+    expect(schedules()).toEqual([]);
+  });
+
+  it('starts again after a restart', async () => {
+    stored = { id: 'backup-id', ...input };
+    await service.onApplicationBootstrap();
+    expect(schedules()).toEqual([['backup-id', '0 3 * * *', true]]);
+  });
+
+  describe('a volume backup without a path', () => {
+    const volume = { ...input, type: 'VOLUME' };
+    const refused = 'A volume backup needs a path';
+
+    it.each([
+      ['no path', volume],
+      ['an empty path', { ...volume, path: ' ' }],
+      // Stored as a volume backup, the default of the model
+      ['no type', { ...input, type: undefined }],
+    ])('is not created as active with %s', async (_name, data) => {
+      await expect(service.create(data as any, options)).rejects.toThrow(refused);
+      expect(stored).toBeUndefined();
+
+      await service.create({ ...data, active: false } as any, options);
+      expect(stored.active).toBe(false);
+    });
+
+    it.each([
+      ['switched on', { ...volume, active: false }, { active: true }],
+      ['changed to a volume backup', input, { type: 'VOLUME' }],
+      ['deprived of its path', { ...volume, path: '/data' }, { path: null }],
+    ])('is refused when an existing backup is %s', async (_name, before, change) => {
+      stored = { id: 'backup-id', ...before };
+      await expect(service.update('backup-id', change as any)).rejects.toThrow(refused);
+      expect(stored).toEqual({ id: 'backup-id', ...before });
+    });
+
+    it('is fine with a path, inactive or as another type', async () => {
+      await service.create({ ...volume, path: '/data' } as any, options);
+      await service.update('backup-id', { active: false, path: null } as any);
+      await service.update('backup-id', { active: true, type: 'DATABASE' } as any);
+      expect(stored).toMatchObject({ active: true, path: null, type: 'DATABASE' });
+    });
+
+    it('does not stop the start when it is already active, and can be switched off', async () => {
+      stored = { id: 'backup-id', ...volume };
+      await service.onApplicationBootstrap();
+      expect(schedules()).toHaveLength(1);
+
+      await service.update('backup-id', { active: false } as any);
+      expect(schedules()).toEqual([]);
+    });
+  });
+
+  it('starts the other backups when a stored cron expression is invalid', async () => {
+    crud.findForce = async () => [
+      { id: 'invalid-id', ...input, cronExpression: '0 0 1 0 *' },
+      { id: 'backup-id', ...input },
+    ];
+    const updateOne = jest.fn((_query: any, _update: any) => ({ exec: async () => undefined }));
+    (service as any).mainDbModel.updateOne = updateOne;
+    const error = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    await service.onApplicationBootstrap();
+
+    expect(schedules()).toEqual([['backup-id', '0 3 * * *', true]]);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('Schedule of backup invalid-id could not be started'));
+    expect(updateOne).toHaveBeenCalledTimes(1);
+    expect(updateOne.mock.calls[0][0]).toEqual({ _id: 'invalid-id' });
+    expect(updateOne.mock.calls[0][1].$push.log.$each[0]).toContain('ERROR: Schedule could not be started');
+  });
+
+  it('follows an update and ends when the backup is switched off', async () => {
+    await service.create(input as any, options);
+    const first = registry.getCronJob('backup-id');
+
+    await service.update('backup-id', { cronExpression: '0 4 * * *' } as any);
+    expect(first.running).toBe(false);
+    expect(schedules()).toEqual([['backup-id', '0 4 * * *', true]]);
+
+    await service.update('backup-id', { active: false } as any);
+    expect(schedules()).toEqual([]);
+  });
+
+  it('ends when the backup is deleted', async () => {
+    await service.create(input as any, options);
+    const job = registry.getCronJob('backup-id');
+
+    await service.delete('backup-id');
+    expect(job.running).toBe(false);
+    expect(schedules()).toEqual([]);
+  });
+
+  it('stores nothing when the cron expression is invalid', async () => {
+    await expect(service.create({ ...input, cronExpression: '0 0 1 0 *' } as any, options)).rejects.toThrow('Invalid cron expression');
+    expect(stored).toBeUndefined();
+
+    await service.create(input as any, options);
+    await expect(service.update('backup-id', { cronExpression: 'nonsense' } as any)).rejects.toThrow('Invalid cron expression');
+    expect(stored.cronExpression).toBe('0 3 * * *');
+    expect(schedules()).toEqual([['backup-id', '0 3 * * *', true]]);
+  });
+
+  it('a backup with an invalid cron expression can be switched off, but not on', async () => {
+    stored = { id: 'backup-id', ...input, active: false, cronExpression: 'nonsense' };
+
+    await expect(service.update('backup-id', { active: true } as any)).rejects.toThrow('Invalid cron expression');
+    expect(stored.active).toBe(false);
+
+    stored.active = true;
+    await service.update('backup-id', { active: false } as any);
+    expect(stored.active).toBe(false);
   });
 });

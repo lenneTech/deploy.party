@@ -55,7 +55,7 @@ export enum CronExpression {
   EVERY_WEEK = '0 0 * * 0',
   EVERY_WEEKDAY = '0 0 * * 1-5',
   EVERY_WEEKEND = '0 0 * * 6,0',
-  EVERY_YEAR = '0 0 1 0 *',
+  EVERY_YEAR = '0 0 1 1 *',
   MONDAY_TO_FRIDAY_AT_09_30AM = '0 30 09 * * 1-5',
   MONDAY_TO_FRIDAY_AT_1AM = '0 0 01 * * 1-5',
   MONDAY_TO_FRIDAY_AT_1PM = '0 0 13 * * 1-5',
