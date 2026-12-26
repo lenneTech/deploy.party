@@ -209,7 +209,7 @@ watch(
 
 // Without a last backup too: the bucket may hold older archives, and they are needed most when every new run fails
 watch(
-  () => [backup.value?.id, backup.value?.lastBackup],
+  [() => backup.value?.id, () => backup.value?.lastBackup],
   async () => {
     if (backup.value?.id) {
       const { data } = await useListBackupsQuery({ containerId: route.params.containerId as string }, null);
