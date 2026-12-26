@@ -45,7 +45,7 @@ jobs:
       - name: API end-to-end tests
         # Left out: server, file and project. They are untouched from the project template and sign users up without a login,
         # which this API has never allowed, so they always fail. Every other suite counts, new ones included.
-        # The secrets are throwaway values for this run. The terminal tests ask Docker for a container that does not exist
+        # The secrets are throwaway values for this run. The terminal tests start a throwaway mongo:7 container
         run: |
           VAPID="$(docker run --rm check-api npx web-push generate-vapid-keys --json)"
           docker run --rm --network host -v /var/run/docker.sock:/var/run/docker.sock \
