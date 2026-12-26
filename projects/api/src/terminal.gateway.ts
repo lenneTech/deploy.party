@@ -6,6 +6,7 @@ import {
   WebSocketGateway,
   WebSocketServer,
 } from '@nestjs/websockets';
+import { randomUUID } from 'crypto';
 import {Server, Socket} from 'socket.io';
 import {DockerService} from "./server/common/services/docker.service";
 import {AuthService} from "./server/modules/auth/auth.service";
@@ -15,6 +16,24 @@ const Docker = require('dockerode');
 
 /** IDs of deploy.party containers are MongoDB ObjectIds; the docker label deploy.party.id carries the same value. */
 const CONTAINER_ID = /^[a-f0-9]{24}$/i;
+
+/**
+ * Sends signal $2 to the shell started as `/bin/bash -s $1`. Runs inside the container, because Docker has no call to
+ * signal an exec and reports only its PID on the host. Bash builtins only: the image may have neither ps nor pkill.
+ * Session leaders only: subshells carry the same command line.
+ */
+const SIGNAL_SHELL = `
+for dir in /proc/[0-9]*; do
+  pid=\${dir#/proc/}
+  { IFS= read -r -d '' && IFS= read -r -d '' option && IFS= read -r -d '' id; } 2>/dev/null <"$dir/cmdline" || continue
+  [ "$option $id" = "-s $1" ] || continue
+  read -r stat 2>/dev/null <"$dir/stat" || continue
+  fields=(\${stat##*) })
+  [ "\${fields[3]}" = "$pid" ] && kill -s "$2" "$pid"
+done`;
+
+/** Time a shell has to end after the hangup before it is killed */
+const HANGUP_GRACE_MS = 2000;
 
 /**
  * Web terminal: a shell in a container of this deploy.party instance, for admins only.
@@ -65,6 +84,7 @@ export class TerminalGateway implements OnGatewayConnection, OnGatewayDisconnect
       return;
     }
 
+    let endShell: (() => Promise<void>) | undefined;
     try {
       const dockerId = (await this.dockerService.getId(containerId))?.trim();
       if (!dockerId) {
@@ -74,16 +94,19 @@ export class TerminalGateway implements OnGatewayConnection, OnGatewayDisconnect
       client.data.terminalStarted = true;
       const container = this.docker.getContainer(dockerId);
 
+      // The ID makes this shell recognizable among the processes of the container. -s: interactive, read from the terminal
+      const shellId = randomUUID();
       const execOptions = {
         AttachStdin: true,
         AttachStdout: true,
         AttachStderr: true,
         Tty: true,
-        Cmd: ['/bin/bash'],
+        Cmd: ['/bin/bash', '-s', shellId],
         Env: ['TERM=xterm'],
       };
 
       const exec = await container.exec(execOptions);
+      endShell = () => this.endShell(container, exec, shellId);
       const stream = await exec.start({ hijack: true, stdin: true });
 
       client.on('terminalInput', (data: string) => {
@@ -92,6 +115,7 @@ export class TerminalGateway implements OnGatewayConnection, OnGatewayDisconnect
 
       client.on('disconnect', () => {
         stream.end();
+        endShell();
       });
 
       stream.on('data', (chunk: Buffer) => {
@@ -114,12 +138,42 @@ export class TerminalGateway implements OnGatewayConnection, OnGatewayDisconnect
 
       stream.on('error', (error) => {
         client.emit('terminalError', error.message);
+        endShell();
       });
+
+      // Gone while the shell was starting: the disconnect event came before the handler above
+      if (client.disconnected) {
+        stream.end();
+        await endShell();
+        return;
+      }
 
       client.emit('terminalStarted');
     } catch (error) {
       client.data.terminalStarted = false;
       client.emit('terminalError', error.message);
+      await endShell?.();
+    }
+  }
+
+  /**
+   * Ends the shell of a terminal like a closed terminal window: hangup, and kill if it is still there afterwards.
+   * Closing the stream is not enough, with a TTY Docker does not pass the end of the input on to the process.
+   */
+  private async endShell(container: any, exec: any, shellId: string): Promise<void> {
+    try {
+      for (const signal of ['HUP', 'KILL']) {
+        if (!(await exec.inspect()).Running) {
+          return;
+        }
+        const signalExec = await container.exec({ Cmd: ['/bin/bash', '-c', SIGNAL_SHELL, 'bash', shellId, signal] });
+        // Read the empty answer, otherwise its connection stays open
+        (await signalExec.start({ Detach: true })).resume();
+        await new Promise((resolve) => setTimeout(resolve, HANGUP_GRACE_MS));
+      }
+    } catch (error) {
+      // The container may be gone, and its processes with it
+      console.debug(`Terminal shell not ended: ${error.message}`);
     }
   }
 
