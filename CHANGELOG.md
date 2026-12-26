@@ -1,3 +1,10 @@
+## [2.25.3](https://github.com/lenneTech/deploy.party/compare/v2.25.2...v2.25.3) (2026-12-26)
+
+
+### Bug Fixes
+
+* **terminal:** end the shell in the container when the terminal closes ([057e802](https://github.com/lenneTech/deploy.party/commit/057e802f88a75fba3a1072eb83165b2cc34af7f2))
+
 ## [2.25.2](https://github.com/lenneTech/deploy.party/compare/v2.25.1...v2.25.2) (2026-12-25)
 
 
