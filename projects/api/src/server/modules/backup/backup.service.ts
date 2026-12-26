@@ -256,7 +256,13 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     const backups = await this.findForce({filterQuery: {active: true}}, {populate: ['container']});
 
     for (const backup of backups) {
-      this.schedule(backup);
+      // One invalid schedule must stop neither the API nor the schedules of the other backups.
+      try {
+        this.schedule(backup);
+      } catch (e) {
+        console.error(`Schedule of backup ${backup.id} could not be started: ${e.message}`);
+        await this.pushLog(getStringIds(backup.id), `ERROR: Schedule could not be started: ${e.message}`);
+      }
     }
 
     await this.endInterruptedRestores();

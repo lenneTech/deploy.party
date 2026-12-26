@@ -977,6 +977,24 @@ describe('BackupService: schedule of a backup', () => {
     expect(schedules()).toEqual([['backup-id', '0 3 * * *', true]]);
   });
 
+  it('starts the other backups when a stored cron expression is invalid', async () => {
+    crud.findForce = async () => [
+      { id: 'invalid-id', ...input, cronExpression: '0 0 1 0 *' },
+      { id: 'backup-id', ...input },
+    ];
+    const updateOne = jest.fn((_query: any, _update: any) => ({ exec: async () => undefined }));
+    (service as any).mainDbModel.updateOne = updateOne;
+    const error = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    await service.onApplicationBootstrap();
+
+    expect(schedules()).toEqual([['backup-id', '0 3 * * *', true]]);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('Schedule of backup invalid-id could not be started'));
+    expect(updateOne).toHaveBeenCalledTimes(1);
+    expect(updateOne.mock.calls[0][0]).toEqual({ _id: 'invalid-id' });
+    expect(updateOne.mock.calls[0][1].$push.log.$each[0]).toContain('ERROR: Schedule could not be started');
+  });
+
   it('follows an update and ends when the backup is switched off', async () => {
     await service.create(input as any, options);
     const first = registry.getCronJob('backup-id');
