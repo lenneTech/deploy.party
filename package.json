@@ -25,14 +25,10 @@
     "release:dry": "semantic-release --dry-run"
   },
   "devDependencies": {
-    "lerna": "8.1.9",
-    "eslint": "8.57.1",
-    "prettier": "3.4.2",
-    "semantic-release": "24.2.0",
-    "@semantic-release/git": "10.0.1",
     "@semantic-release/exec": "6.0.3",
-    "@semantic-release/npm": "12.0.1",
-    "@semantic-release/changelog": "6.0.3",
-    "@semantic-release/github": "11.0.1"
+    "eslint": "8.57.1",
+    "lerna": "8.1.9",
+    "prettier": "3.4.2",
+    "semantic-release": "24.2.0"
   }
 }

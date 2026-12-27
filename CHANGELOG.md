@@ -1,3 +1,5 @@
+Versions after 2.25.4 are not listed here. A release only sets a tag, see [all versions](https://github.com/lenneTech/deploy.party/tags) and [the changes since 2.25.4](https://github.com/lenneTech/deploy.party/compare/v2.25.4...main).
+
 ## [2.25.4](https://github.com/lenneTech/deploy.party/compare/v2.25.3...v2.25.4) (2026-12-26)
 
 
