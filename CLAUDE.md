@@ -118,3 +118,10 @@ API uses a custom migration system with TypeScript templates in the `migrations/
 - API: Jest-based E2E testing in `tests/` directory
 - App: Vitest for unit testing with Vue Test Utils
 - Both projects include linting with ESLint and formatting with Prettier
+
+## Releases
+Every merge to `main` runs `.github/workflows/ci.yml`:
+- semantic-release derives the version from the commit messages and sets the tag `v<version>` on the merge commit. It writes nothing to a branch and creates no GitHub release.
+- Both images are built from the same commit and get the version during the build. The `version` in the `package.json` files is not updated in the repository: the tag counts.
+- Without a `feat`, `fix`, `perf` or breaking change there is no new version and no image.
+- `CHANGELOG.md` ends with 2.25.4. Later changes: compare two tags.
