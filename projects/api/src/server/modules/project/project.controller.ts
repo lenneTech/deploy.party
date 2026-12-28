@@ -5,6 +5,7 @@ import {User} from "../user/user.model";
 import {CurrentUser, getStringIds, RoleEnum, Roles} from "@lenne.tech/nest-server";
 import {FileInterceptor} from "@nestjs/platform-express";
 import {DeployRoleEnum} from "../../common/enums/deploy-role.enum";
+import {UPLOAD_LIMITS} from "../../common/helpers/upload-limits.helper";
 
 // Without a role the global RolesGuard lets requests through without a token (SEC-57): the template contains
 // env, basicAuth and customDockerfile, and importing one creates a project. Same role as createProject.
@@ -35,7 +36,7 @@ export class ProjectController {
   }
 
   @Post('upload-template')
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(FileInterceptor('file', { limits: UPLOAD_LIMITS }))
   @ApiOperation({
     summary: 'Upload project template',
     description: 'Upload the template of a project',
