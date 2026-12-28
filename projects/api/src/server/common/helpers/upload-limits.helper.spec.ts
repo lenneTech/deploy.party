@@ -20,7 +20,7 @@ jest.mock('../../../config.env', () => {
   const path = jest.requireActual('fs').mkdtempSync('/tmp/upload-limits-');
   return { __esModule: true, default: { mongoose: { uri: '' }, projectsDir: path, staticAssets: { path } } };
 });
-jest.mock('multer-gridfs-storage', () => ({ GridFsStorage: jest.fn(() => require('multer').memoryStorage()) }));
+jest.mock('@lenne.tech/multer-gridfs-storage', () => ({ GridFsStorage: jest.fn(() => jest.requireActual('multer').memoryStorage()) }));
 jest.mock('../../modules/backup/backup.service', () => ({ BackupService: class BackupService {} }));
 jest.mock('../../modules/file/file.service', () => ({ FileService: class FileService {} }));
 jest.mock('../../modules/project/project.service', () => ({ ProjectService: class ProjectService {} }));
