@@ -1,4 +1,4 @@
-import { Document, isMap, isScalar, parseDocument, YAMLMap } from 'yaml';
+import { Document, isMap, isScalar, parseDocument, ScalarTag, Tags, YAMLMap } from 'yaml';
 
 /**
  * Update settings added to every service of a CUSTOM compose that brings no `update_config` (DEV-4068).
@@ -29,15 +29,15 @@ const MIN_COMPOSE_VERSION = { minor: 7, text: '3.7' };
  * skipped when `deploy` is no plain map or when it uses a YAML merge key (`<<`): what it inherits
  * cannot be seen here, and adding keys could hide inherited settings.
  *
- * Parsed as YAML 1.1, the dialect of docker's compose loader, so that untouched values keep their
- * meaning and their source form on output (for example `mode: 0440` stays octal, `22:22` stays as is).
+ * Parsed as YAML 1.1, so that keys such as `<<` mean the same as for docker. Untouched values are written
+ * back with their source text (see keepSource).
  */
 export function addCustomComposeUpdateDefaults(compose: string): string {
   if (!compose?.trim()) {
     return compose;
   }
 
-  const doc = parseDocument(compose, { version: '1.1' });
+  const doc = parseDocument(compose, { customTags: keepSource, version: '1.1' });
   if (doc.errors.length) {
     return compose;
   }
@@ -88,6 +88,26 @@ export function addCustomComposeUpdateDefaults(compose: string): string {
 
   // lineWidth 0: no folding of long scalars such as Traefik rules.
   return doc.toString({ lineWidth: 0 });
+}
+
+/**
+ * YAML 1.1 reads many plain words as numbers, dates or booleans: `.` is a number without digits, `1:30` is 90. Written
+ * back from the value, `context: .` became `context: .nan`, which no build accepts. Every plain value that came from the
+ * file is therefore written exactly as it was; docker decides what it means. Values set here have no source.
+ */
+function keepSource(tags: Tags): Tags {
+  return tags.map((tag) => {
+    if (!recognisesPlainValues(tag)) {
+      return tag;
+    }
+    const stringify: ScalarTag['stringify'] = (item, ctx, onComment, onChompKeep) =>
+      item.source && item.type === 'PLAIN' ? item.source : tag.stringify(item, ctx, onComment, onChompKeep);
+    return { ...tag, stringify };
+  });
+}
+
+function recognisesPlainValues(tag: Tags[number]): tag is ScalarTag {
+  return typeof tag === 'object' && !tag.collection && !!tag.default && 'test' in tag && !!tag.test && !!tag.stringify;
 }
 
 /**

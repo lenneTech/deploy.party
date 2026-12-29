@@ -86,6 +86,20 @@ describe('directusDatabaseRemovalError', () => {
     expect(directusDatabaseRemovalError(created, { databaseImage, databaseVolume: null })).toContain('cannot be removed');
   });
 
+  it.each([null, '', undefined])('keeps the volume as long as there is an image (%p)', (databaseVolume) => {
+    for (const container of [settings, created]) {
+      for (const databaseImage of ['postgis/postgis:13-3.4', settings.databaseImage]) {
+        expect(directusDatabaseRemovalError(container, { databaseImage, databaseVolume })).toContain('cannot be removed');
+      }
+    }
+  });
+
+  it('allows an image without volume when there was none', () => {
+    const image = { databaseImage: 'postgis/postgis:13-3.4', databaseVolume: null };
+    expect(directusDatabaseRemovalError({}, image)).toBeUndefined();
+    expect(directusDatabaseRemovalError(image, { ...image, databaseImage: 'postgis/postgis:13-3.5' })).toBeUndefined();
+  });
+
   it('allows another version', () => {
     expect(directusDatabaseRemovalError(created, { ...settings, databaseImage: 'postgis/postgis:17-3.6' })).toBeUndefined();
   });

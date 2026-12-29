@@ -181,6 +181,92 @@ describe('update defaults for custom composes', () => {
     });
   });
 
+  it('keeps the build context of a compose that builds an image', () => {
+    const compose = [
+      'services:',
+      '  app:',
+      '    image: registry.example.com/app:latest',
+      '    build:',
+      '      context: .',
+      '      dockerfile: Dockerfile',
+      '    ports:',
+      '      - "3000:3000"',
+      '',
+    ].join('\n');
+
+    const result = addCustomComposeUpdateDefaults(compose);
+
+    // The rest of the file is exactly what the user wrote, only the settings are added.
+    expect(result.startsWith(compose)).toBe(true);
+    expect(parse(result).services.app.build).toEqual({ context: '.', dockerfile: 'Dockerfile' });
+    expect(parse(result).services.app.deploy).toEqual(expectedDefaults);
+  });
+
+  // YAML 1.1 reads all of these as numbers, dates or booleans. Written back from the value, most would change.
+  it.each([
+    '.',
+    '-.',
+    '+.',
+    '._',
+    '1_000',
+    '1.50',
+    '1.',
+    '.5',
+    '+5',
+    '1e3',
+    '1.0E+2',
+    '12345678901234567890',
+    '0440',
+    '0o440',
+    '0_7',
+    '0x1F',
+    '0b0101',
+    '1:30',
+    '01:02:03',
+    '1:2:3.50',
+    '190:20:30',
+    '2026-01-02',
+    '2026-1-2',
+    '2026-01-02T03:04:05Z',
+    '2026-01-02 03:04:05 +1',
+    'yes',
+    'No',
+    'nO',
+    'on',
+    'OFF',
+    'y',
+    'True',
+    '~',
+    'Null',
+    '.nan',
+    '-.INF',
+  ])('writes the plain value %s back as it was', (value) => {
+    const compose = [
+      'services:',
+      '  app:',
+      '    image: app:1',
+      '    environment:',
+      `      VALUE: ${value}`,
+      '    command:',
+      `      - ${value}`,
+      `    labels: {${value === '~' ? 'key' : value}: ${value}}`,
+      '',
+    ].join('\n');
+
+    const result = addCustomComposeUpdateDefaults(compose);
+
+    expect(result).toContain(`      VALUE: ${value}\n`);
+    expect(result).toContain(`      - ${value}\n`);
+    expect(result).toMatch(/\n {4}deploy:\n/);
+    expect(result.replace(/\s/g, '')).toContain(`labels:{${value === '~' ? 'key' : value}:${value}}`.replace(/\s/g, ''));
+  });
+
+  it('keeps quotes, so that text stays text', () => {
+    const compose = ['services:', '  app:', '    image: app:1', '    environment:', '      A: "yes"', "      B: '.'", '      C: "1_000"', ''].join('\n');
+
+    expect(addCustomComposeUpdateDefaults(compose).startsWith(compose)).toBe(true);
+  });
+
   it('keeps comments and the meaning of every untouched value', () => {
     const compose = [
       '# Redis for the session store',
