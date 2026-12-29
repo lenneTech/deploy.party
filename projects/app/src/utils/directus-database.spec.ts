@@ -28,16 +28,30 @@ describe('database settings of a Directus service', () => {
   });
 
   it('sends the settings only when the user changed them', () => {
+    const type = 'DIRECTUS';
     const initial = { databaseImage: null, databaseVolume: null };
-    expect(withoutUnchangedDatabase({ databaseImage: null, databaseVolume: '', name: 'a' }, initial)).toEqual({
+    expect(withoutUnchangedDatabase({ databaseImage: null, databaseVolume: '', name: 'a', type }, initial)).toEqual({
       name: 'a',
+      type,
     });
-    expect(withoutUnchangedDatabase({ databaseImage: 'x', databaseVolume: 'y' }, initial)).toEqual({
+    expect(withoutUnchangedDatabase({ databaseImage: 'x', databaseVolume: 'y', type }, initial)).toEqual({
       databaseImage: 'x',
       databaseVolume: 'y',
+      type,
     });
     expect(
-      withoutUnchangedDatabase({ databaseImage: '', databaseVolume: 'y' }, { databaseImage: 'x', databaseVolume: 'y' }),
-    ).toEqual({ databaseImage: null });
+      withoutUnchangedDatabase(
+        { databaseImage: '', databaseVolume: 'y', type },
+        { databaseImage: 'x', databaseVolume: 'y' },
+      ),
+    ).toEqual({ databaseImage: null, type });
+  });
+
+  it('sends the settings only for Directus', () => {
+    const initial = { databaseImage: 'x', databaseVolume: 'y' };
+    expect(withoutUnchangedDatabase({ type: 'ADMINER' }, initial)).toEqual({ type: 'ADMINER' });
+    expect(withoutUnchangedDatabase({ databaseImage: 'z', databaseVolume: '', type: 'ADMINER' }, initial)).toEqual({
+      type: 'ADMINER',
+    });
   });
 });

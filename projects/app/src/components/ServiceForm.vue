@@ -51,14 +51,16 @@ const baseFormSchema = object({
     .nullable()
     .optional()
     .test('database-image', (value, context) => {
-      const message = directusImageError({ databaseImage: value });
+      const message = context.parent.type === 'DIRECTUS' && directusImageError({ databaseImage: value });
       return message ? context.createError({ message }) : true;
     }),
   databaseVolume: string()
     .nullable()
     .optional()
     .test('database-volume', (value, context) => {
-      const message = directusVolumeError({ databaseImage: context.parent.databaseImage, databaseVolume: value });
+      const message =
+        context.parent.type === 'DIRECTUS' &&
+        directusVolumeError({ databaseImage: context.parent.databaseImage, databaseVolume: value });
       return message ? context.createError({ message }) : true;
     }),
   env: string().nullable(),
@@ -206,6 +208,7 @@ async function submit() {
           <template #default>
             <FormInput
               name="databaseImage"
+              keep-value
               class="w-full mx-auto max-w-2xl"
               type="text"
               placeholder="postgis/postgis:13-master"
@@ -225,6 +228,7 @@ async function submit() {
           <template #default>
             <FormInput
               name="databaseVolume"
+              keep-value
               class="w-full mx-auto max-w-2xl"
               type="text"
               placeholder="directusDb"

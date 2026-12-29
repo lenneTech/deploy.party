@@ -30,15 +30,16 @@ export function directusVolumeError({ databaseImage, databaseVolume }: DirectusD
 
 /**
  * Leaves out the database settings the user did not change. The first deploy fills them in on the server, and a form
- * that was open during that time would otherwise set them back to empty.
+ * that was open during that time would otherwise set them back to empty. Another type does not show the settings, so it
+ * never changes them.
  */
-export function withoutUnchangedDatabase<T extends DirectusDatabaseSettings>(
+export function withoutUnchangedDatabase<T extends { type?: null | string } & DirectusDatabaseSettings>(
   input: T,
   initial?: DirectusDatabaseSettings | null,
 ): T {
   const changed = { ...input };
   for (const field of ['databaseImage', 'databaseVolume'] as const) {
-    if ((input[field] || null) === (initial?.[field] || null)) {
+    if (input.type !== 'DIRECTUS' || (input[field] || null) === (initial?.[field] || null)) {
       delete changed[field];
     } else {
       changed[field] = input[field] || null;
