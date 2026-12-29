@@ -58,6 +58,17 @@ export function directusDatabaseError({ databaseImage, databaseVolume }: Directu
   return undefined;
 }
 
+/**
+ * Error message when the settings of a service would be emptied that was created with them. Empty means the previous
+ * version on its own volume, which such a service never had, so it would start without any data. A service that was
+ * moved later has no cache image and may go back.
+ */
+export function directusDatabaseRemovalError(container: DirectusContainer, { databaseImage }: DirectusDatabaseSettings): string | undefined {
+  return container.cacheImage && container.databaseImage && !databaseImage
+    ? 'This service was created with its own database image and volume. Without them it would start with an empty database, so they cannot be removed.'
+    : undefined;
+}
+
 /** Image, volume and password for the compose file. Throws for settings that did not pass the validation. */
 export function directusDatabase(container: DirectusContainer) {
   const error = directusDatabaseError(container);

@@ -7,6 +7,7 @@ import { getDirectus } from '../../modules/container/types/service/directus/comp
 import {
   directusDatabase,
   directusDatabaseError,
+  directusDatabaseRemovalError,
   initialDirectusDatabase,
   initialDirectusDatabasePassword,
 } from './directus-database.helper';
@@ -74,6 +75,27 @@ describe('directusDatabaseError', () => {
 
   it('rejects a volume without image, the old version would start empty', () => {
     expect(directusDatabaseError({ databaseVolume: 'database17' })).toContain('needs a database image');
+  });
+});
+
+describe('directusDatabaseRemovalError', () => {
+  const settings = { databaseImage: 'postgis/postgis:17-3.7', databaseVolume: 'database17' };
+  const created = { ...settings, cacheImage: 'redis:8' };
+
+  it.each([null, '', undefined])('keeps the settings of a service that was created with them (%p)', (databaseImage) => {
+    expect(directusDatabaseRemovalError(created, { databaseImage, databaseVolume: null })).toContain('cannot be removed');
+  });
+
+  it('allows another version', () => {
+    expect(directusDatabaseRemovalError(created, { ...settings, databaseImage: 'postgis/postgis:17-3.6' })).toBeUndefined();
+  });
+
+  it('lets a service that was moved later go back', () => {
+    expect(directusDatabaseRemovalError(settings, { databaseImage: null, databaseVolume: null })).toBeUndefined();
+  });
+
+  it('accepts empty settings of a service without any', () => {
+    expect(directusDatabaseRemovalError({}, { databaseImage: null, databaseVolume: null })).toBeUndefined();
   });
 });
 

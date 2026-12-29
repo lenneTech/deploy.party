@@ -29,7 +29,11 @@ import {
   marksContainerDeployed,
   RunningContainersHealth
 } from "./helpers/container-health.helper";
-import { directusDatabaseError, initialDirectusDatabase } from '../../common/helpers/directus-database.helper';
+import {
+  directusDatabaseError,
+  directusDatabaseRemovalError,
+  initialDirectusDatabase,
+} from '../../common/helpers/directus-database.helper';
 import { initialMongoCredentials, removesMongoCredentials } from '../../common/helpers/mongo-auth.helper';
 import { projectNetworkName, startsIsolated } from '../../common/helpers/project-network.helper';
 import { getContainerSource } from './helpers/container-source.helper';
@@ -198,11 +202,16 @@ export class ContainerService extends CrudService<Container> implements OnApplic
     }
 
     if (input.databaseImage !== undefined || input.databaseVolume !== undefined) {
-      const { databaseImage, databaseVolume } = await this.getForce(id);
-      this.checkDirectusDatabase({
-        databaseImage: input.databaseImage === undefined ? databaseImage : input.databaseImage,
-        databaseVolume: input.databaseVolume === undefined ? databaseVolume : input.databaseVolume,
-      });
+      const container = await this.getForce(id);
+      const settings = {
+        databaseImage: input.databaseImage === undefined ? container.databaseImage : input.databaseImage,
+        databaseVolume: input.databaseVolume === undefined ? container.databaseVolume : input.databaseVolume,
+      };
+      const removalError = directusDatabaseRemovalError(container, settings);
+      if (removalError) {
+        throw new BadRequestException(removalError);
+      }
+      this.checkDirectusDatabase(settings);
     }
 
     if (!input.lastDeployedAt && !input.lastLogsFrom) {
