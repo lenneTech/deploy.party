@@ -29,6 +29,7 @@ import {
   marksContainerDeployed,
   RunningContainersHealth
 } from "./helpers/container-health.helper";
+import { directusDatabaseError, initialDirectusDatabase } from '../../common/helpers/directus-database.helper';
 import { initialMongoCredentials, removesMongoCredentials } from '../../common/helpers/mongo-auth.helper';
 import { projectNetworkName, startsIsolated } from '../../common/helpers/project-network.helper';
 import { getContainerSource } from './helpers/container-source.helper';
@@ -158,6 +159,7 @@ export class ContainerService extends CrudService<Container> implements OnApplic
       input.type = ContainerType.CUSTOM;
     }
 
+    this.checkDirectusDatabase(input);
     const createdContainer = await super.create(input, serviceOptions);
 
     await this.projectService.addContainer(projectId, createdContainer);
@@ -195,11 +197,26 @@ export class ContainerService extends CrudService<Container> implements OnApplic
       );
     }
 
+    if (input.databaseImage !== undefined || input.databaseVolume !== undefined) {
+      const { databaseImage, databaseVolume } = await this.getForce(id);
+      this.checkDirectusDatabase({
+        databaseImage: input.databaseImage === undefined ? databaseImage : input.databaseImage,
+        databaseVolume: input.databaseVolume === undefined ? databaseVolume : input.databaseVolume,
+      });
+    }
+
     if (!input.lastDeployedAt && !input.lastLogsFrom) {
       input.lastEditedAt = new Date();
     }
 
     return super.update(id, input, serviceOptions);
+  }
+
+  private checkDirectusDatabase(settings: { databaseImage?: string; databaseVolume?: string }) {
+    const error = directusDatabaseError(settings);
+    if (error) {
+      throw new BadRequestException(error);
+    }
   }
 
   /** Network of the project of a container, undefined for a container without project. */
@@ -284,6 +301,12 @@ export class ContainerService extends CrudService<Container> implements OnApplic
     if (mongoCredentials) {
       await this.update(containerId, { basicAuth: mongoCredentials });
       container.basicAuth = mongoCredentials;
+    }
+    // A new Directus starts with a maintained database. All others keep the version that wrote their data.
+    const directusDatabase = initialDirectusDatabase(container);
+    if (directusDatabase) {
+      await this.containerModel.updateOne({ _id: containerId }, directusDatabase).exec();
+      Object.assign(container, directusDatabase);
     }
     if (startsIsolated(container)) {
       await this.containerModel.updateOne({ _id: containerId }, { isolated: true }).exec();

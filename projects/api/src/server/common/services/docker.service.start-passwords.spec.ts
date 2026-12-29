@@ -2,7 +2,7 @@ jest.mock('execa', () => ({ execa: jest.fn().mockResolvedValue({}) }));
 jest.mock('../../modules/build/build.service', () => ({ BuildService: class BuildService {} }));
 jest.mock('../../modules/container/container.service', () => ({ ContainerService: class ContainerService {} }));
 
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import envConfig from '../../../config.env';
@@ -24,12 +24,12 @@ describe('DockerService start passwords of service templates', () => {
   });
 
   /** Creates the compose file like a first deploy does and returns the container and the stored env. */
-  async function create(type: ServiceType, env?: null | string) {
+  async function create(type: ServiceType, env?: null | string, settings = {}) {
     const containerService = { getProjectNetwork: jest.fn(), updateForce: jest.fn() };
     const service = new DockerService(null, containerService as any, null);
     jest.spyOn(service, 'getPath').mockReturnValue(dir);
     jest.spyOn(service, 'createEnvFile').mockResolvedValue(undefined);
-    const container = { env, id: 'abc', kind: 'SERVICE', type, url: 'service.example.com' } as any;
+    const container = { env, id: 'abc', kind: 'SERVICE', type, url: 'service.example.com', ...settings } as any;
     await service.createDockerComposeFile(container);
     return { container, updateForce: containerService.updateForce };
   }
@@ -90,5 +90,29 @@ describe('DockerService start passwords of service templates', () => {
       expect(value(container.env, name)).toBe(value(first.container.env, name));
     }
     expect(updateForce).toHaveBeenCalledWith('abc', { env: container.env });
+  });
+
+  const newDatabase = { databaseImage: 'postgis/postgis:17-3.7', databaseVolume: 'database17', status: 'DRAFT' };
+
+  it('Directus with a new database gets a random password, and the database gets the same', async () => {
+    const { container } = await create(ServiceType.DIRECTUS, undefined, newDatabase);
+    const password = value(container.env, 'DB_PASSWORD');
+
+    expect(password).toMatch(/^[0-9a-f]{48}$/);
+    expect(readFileSync(join(dir, 'docker-compose.yml'), 'utf8')).toContain(`POSTGRES_PASSWORD: "${password}"`);
+  });
+
+  it('Directus keeps the password of its database when the env is lost', async () => {
+    const first = await create(ServiceType.DIRECTUS, undefined, newDatabase);
+    writeFileSync(join(dir, '.env'), first.container.env);
+    const { container } = await create(ServiceType.DIRECTUS, null, { ...newDatabase, status: 'DEPLOYED' });
+
+    expect(value(container.env, 'DB_PASSWORD')).toBe(value(first.container.env, 'DB_PASSWORD'));
+  });
+
+  it('Directus without database settings keeps the previous password', async () => {
+    const { container } = await create(ServiceType.DIRECTUS);
+
+    expect(value(container.env, 'DB_PASSWORD')).toBe('directus');
   });
 });

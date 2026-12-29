@@ -1,0 +1,91 @@
+
+    networks:
+      traefik-public:
+        external: true
+      deploy-party:
+        external: true
+      directus-internal:
+        driver: overlay
+
+      one:
+        external: true
+      two:
+        external: true
+
+    services:
+      database:
+        image: postgis/postgis:13-master
+        # Required when running on platform other than amd64, like Apple M1/M2:
+        # platform: linux/amd64
+        volumes:
+          - directusDb:/var/lib/postgresql/data
+        environment:
+          POSTGRES_USER: "directus"
+          POSTGRES_PASSWORD: "directus"
+          POSTGRES_DB: "directus"
+        networks:
+          - directus-internal
+
+      cache:
+        image: redis:6
+        networks:
+          - directus-internal
+
+      directus:
+        image: directus/directus:latest
+        volumes:
+          - uploads:/directus/uploads
+          # Load host-provided extensions from the project's extensions folder.
+          # Absolute path (Swarm bind mounts require it). Swarm does NOT create a
+          # missing bind source (it rejects the task), so createDockerComposeFile()
+          # mkdir's this folder before deploy. Empty folder = no extensions =
+          # unchanged behaviour. To let the Directus Marketplace write installs
+          # here, chown the folder to 1000:1000 (the directus container user).
+          - /data/projects/65f000000000000000000001/extensions:/directus/extensions
+        depends_on:
+          - cache
+          - database
+        env_file:
+          - .env
+        networks:
+          - traefik-public
+          - directus-internal
+          - deploy-party
+          - one
+          - two
+
+        labels:
+          - deploy.party.id=65f000000000000000000001
+        deploy:
+          placement:
+            constraints:
+              - node.labels.traefik-public.traefik-public-certificates == true
+          update_config:
+            order: start-first
+            failure_action: rollback
+            delay: 10s
+          rollback_config:
+            parallelism: 0
+            order: stop-first
+          restart_policy:
+            condition: any
+            max_attempts: 3
+            window: 120s
+          labels:
+            - deploy.party.id=65f000000000000000000001
+            - traefik.enable=true
+            - traefik.docker.network=traefik-public
+            - traefik.constraint-label=traefik-public
+            - traefik.http.routers.65f000000000000000000001-http.rule=Host(`cms.example.com`)
+            - traefik.http.routers.65f000000000000000000001-http.entrypoints=http
+            - traefik.http.routers.65f000000000000000000001-http.middlewares=https-redirect@swarm
+            - traefik.http.routers.65f000000000000000000001-https.rule=Host(`cms.example.com`)
+            - traefik.http.routers.65f000000000000000000001-https.entrypoints=https
+            - traefik.http.routers.65f000000000000000000001-https.tls=true
+            - traefik.http.routers.65f000000000000000000001-https.tls.certresolver=le
+            - traefik.http.services.65f000000000000000000001.loadbalancer.server.port=8055
+
+    volumes:
+      uploads:
+      directusDb:
+      

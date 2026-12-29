@@ -47,6 +47,20 @@ const baseFormSchema = object({
       is: 'CUSTOM',
       then: (schema) => schema.required(),
     }),
+  databaseImage: string()
+    .nullable()
+    .optional()
+    .test('database-image', (value, context) => {
+      const message = directusImageError({ databaseImage: value });
+      return message ? context.createError({ message }) : true;
+    }),
+  databaseVolume: string()
+    .nullable()
+    .optional()
+    .test('database-volume', (value, context) => {
+      const message = directusVolumeError({ databaseImage: context.parent.databaseImage, databaseVolume: value });
+      return message ? context.createError({ message }) : true;
+    }),
   env: string().nullable(),
   name: string().required().max(14),
   type: string().required(),
@@ -95,6 +109,13 @@ onMounted(() => {
   }
 });
 
+// What the server has, as far as this form knows
+const pickDatabase = (container?: Pick<Container, 'databaseImage' | 'databaseVolume'> | null) => ({
+  ...(container?.databaseImage !== undefined && { databaseImage: container.databaseImage }),
+  ...(container?.databaseVolume !== undefined && { databaseVolume: container.databaseVolume }),
+});
+const savedDatabase = ref(pickDatabase(props.container));
+
 async function submit() {
   await validate();
 
@@ -105,7 +126,10 @@ async function submit() {
   isSubmitting.value = true;
 
   // Convert comma-separated networks string to array
-  const input = { ...values.value } as { additionalNetworks?: string | string[] } & ContainerInput;
+  const input = withoutUnchangedDatabase(
+    { ...values.value } as { additionalNetworks?: string | string[] } & ContainerInput,
+    savedDatabase.value,
+  );
   if (typeof input.additionalNetworks === 'string') {
     input.additionalNetworks = input.additionalNetworks
       .split(',')
@@ -125,6 +149,7 @@ async function submit() {
   }
 
   if (data) {
+    savedDatabase.value = { ...savedDatabase.value, ...pickDatabase(input) };
     useNotification().notify({ text: 'Successfully updated the container.', title: 'Well done', type: 'success' });
   }
 
@@ -170,6 +195,44 @@ async function submit() {
           />
         </template>
       </FormRow>
+
+      <template v-if="values.type === 'DIRECTUS'">
+        <FormRow>
+          <template #label> Database image </template>
+          <template #help>
+            Image of the database, for example postgis/postgis:17-3.7. A new service gets its version on the first
+            start. Empty means postgis/postgis:13-master.
+          </template>
+          <template #default>
+            <FormInput
+              name="databaseImage"
+              class="w-full mx-auto max-w-2xl"
+              type="text"
+              placeholder="postgis/postgis:13-master"
+              :disabled="disabled"
+            />
+          </template>
+        </FormRow>
+
+        <FormRow>
+          <template #label> Database volume </template>
+          <template #help>
+            <span class="block text-red-500">
+              Warning: image and volume only decide what the service uses from the next start. No data is transferred.
+              Move the data to the new volume first, otherwise the service starts empty or not at all.
+            </span>
+          </template>
+          <template #default>
+            <FormInput
+              name="databaseVolume"
+              class="w-full mx-auto max-w-2xl"
+              type="text"
+              placeholder="directusDb"
+              :disabled="disabled"
+            />
+          </template>
+        </FormRow>
+      </template>
 
       <FormRow v-if="values.type !== 'CUSTOM'">
         <template #label> Url </template>

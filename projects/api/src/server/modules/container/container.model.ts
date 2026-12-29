@@ -387,6 +387,26 @@ export class Container extends PersistenceModel {
   @Prop()
   adminerDefaultServer?: string = undefined;
 
+  @Restricted(RoleEnum.S_EVERYONE)
+  @Field(() => String, {
+    description: 'Image of the database of a Directus service, for example postgis/postgis:17-3.7',
+    nullable: true,
+  })
+  @Prop()
+  databaseImage?: string = undefined;
+
+  @Restricted(RoleEnum.S_EVERYONE)
+  @Field(() => String, {
+    description: 'Volume of the database of a Directus service',
+    nullable: true,
+  })
+  @Prop()
+  databaseVolume?: string = undefined;
+
+  /** Image of the cache of a Directus service, set on its first deploy. Internal, not part of the GraphQL API. */
+  @Prop({ type: String })
+  cacheImage?: string = undefined;
+
   // ===================================================================================================================
   // Methods
   // ===================================================================================================================

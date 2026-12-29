@@ -334,4 +334,20 @@ export class ContainerInput extends CoreInput {
   })
   @IsOptional()
   adminerDefaultServer?: string = undefined;
+
+  @Restricted(RoleEnum.S_EVERYONE)
+  @Field(() => String, {
+    description: 'Image of the database of a Directus service, for example postgis/postgis:17-3.7',
+    nullable: true,
+  })
+  @IsOptional()
+  databaseImage?: string = undefined;
+
+  @Restricted(RoleEnum.S_EVERYONE)
+  @Field(() => String, {
+    description: 'Volume of the database of a Directus service',
+    nullable: true,
+  })
+  @IsOptional()
+  databaseVolume?: string = undefined;
 }
