@@ -3,6 +3,8 @@ import { ErrorMessage, useField } from 'vee-validate';
 
 const props = defineProps<{
   disabled?: boolean;
+  /** Keep the value in the form while the field is not shown */
+  keepValue?: boolean;
   label?: string;
   name: string;
   placeholder?: string;
@@ -10,7 +12,9 @@ const props = defineProps<{
 }>();
 const hover = ref(false);
 
-const { handleBlur, handleChange, meta, setTouched, value } = useField(() => props.name);
+const { handleBlur, handleChange, meta, setTouched, value } = useField(() => props.name, undefined, {
+  keepValueOnUnmount: () => props.keepValue || undefined,
+});
 </script>
 
 <template>

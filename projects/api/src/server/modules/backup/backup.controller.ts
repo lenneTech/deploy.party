@@ -6,6 +6,7 @@ import {FileInterceptor} from "@nestjs/platform-express";
 import envConfig from "../../../config.env";
 import {execa} from "execa";
 import {RoleEnum, Roles} from "@lenne.tech/nest-server";
+import {UPLOAD_LIMITS} from "../../common/helpers/upload-limits.helper";
 
 // Without a role the global RolesGuard lets requests through without a token (SEC-57): download creates a fresh
 // database dump, upload restores one with --drop. Same role as the backup resolver.
@@ -27,7 +28,7 @@ export class BackupController {
   }
 
   @Post('upload/:id')
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(FileInterceptor('file', { limits: UPLOAD_LIMITS }))
   async uploadFile(@Param('id') id: string, @UploadedFile() file): Promise<boolean> {
     if (!file) {
       return false;

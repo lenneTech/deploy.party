@@ -181,6 +181,7 @@ describe('inventory images', () => {
     });
 
     it('SERVICE: the images of the service template, with the configured tag', async () => {
+      const composeImageNames = (list: { image: string }[]) => list.map((i) => i.image);
       const images = async (type: string, buildImage?: string) =>
         (
           await containerImages(
@@ -200,6 +201,19 @@ describe('inventory images', () => {
         'directus/directus:11.3.0',
       ]);
       expect(await images('DIRECTUS')).toEqual(['postgis/postgis:13-master', 'redis:6', 'directus/directus:latest']);
+      expect(
+        composeImageNames(
+          await containerImages(
+            container({
+              cacheImage: 'redis:8',
+              databaseImage: 'postgis/postgis:17-3.7',
+              databaseVolume: 'database17',
+              kind: ContainerKind.SERVICE,
+              type: 'DIRECTUS',
+            }),
+          ),
+        ),
+      ).toEqual(['postgis/postgis:17-3.7', 'redis:8', 'directus/directus:latest']);
       expect(await images('PLAUSIBLE')).toEqual([
         'postgres:16-alpine',
         'clickhouse/clickhouse-server:24.12-alpine',

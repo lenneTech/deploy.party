@@ -47,6 +47,7 @@ import { getClickhouseUi } from "../../modules/container/types/service/clickhous
 import { getRedisUi } from "../../modules/container/types/service/redis-ui/compose";
 import { getRocketAdmin } from "../../modules/container/types/service/rocketadmin/compose";
 import { getBuildContextDockerignore } from "../helpers/build-context-dockerignore.helper";
+import { initialDirectusDatabasePassword } from "../helpers/directus-database.helper";
 import { BuildFileChange, writeBuildFile } from "../helpers/build-files.helper";
 import { withProjectNetwork } from "../helpers/project-network.helper";
 import { RenderedBuildFiles, renderBuildFiles } from "../helpers/render-build-files.helper";
@@ -162,6 +163,7 @@ export class DockerService {
           const key = previousValue('KEY') || randomBytes(32).toString('hex');
           const secret = previousValue('SECRET') || randomBytes(32).toString('hex');
           const adminPassword = previousValue('ADMIN_PASSWORD') || randomBytes(16).toString('hex');
+          const databasePassword = previousValue('DB_PASSWORD') || initialDirectusDatabasePassword(container);
           container.env = `
           KEY=${key}
           SECRET=${secret}
@@ -171,7 +173,7 @@ export class DockerService {
           DB_PORT=5432
           DB_DATABASE=directus
           DB_USER=directus
-          DB_PASSWORD=directus
+          DB_PASSWORD=${databasePassword}
 
           CACHE_ENABLED=true
           CACHE_STORE=redis

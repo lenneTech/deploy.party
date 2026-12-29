@@ -253,7 +253,10 @@ export async function containerImages(container: Container): Promise<InventoryIm
     id: 'inventory',
     name: 'inventory',
     buildImage: buildImage || undefined,
+    cacheImage: container?.cacheImage,
     customImageCommands: container?.customImageCommands,
+    databaseImage: container?.databaseImage,
+    databaseVolume: container?.databaseVolume,
     additionalNetworks: [],
   } as Container;
 

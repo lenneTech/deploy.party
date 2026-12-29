@@ -1,7 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { MulterModuleOptions, MulterOptionsFactory } from '@nestjs/platform-express';
-import { GridFsStorage } from 'multer-gridfs-storage';
+import { GridFsStorage } from '@lenne.tech/multer-gridfs-storage';
 import envConfig from '../../../config.env';
+import { UPLOAD_LIMITS } from '../../common/helpers/upload-limits.helper';
 
 @Injectable()
 export class GridFsMulterConfigService implements MulterOptionsFactory {
@@ -24,6 +25,7 @@ export class GridFsMulterConfigService implements MulterOptionsFactory {
 
   createMulterOptions(): MulterModuleOptions {
     return {
+      limits: UPLOAD_LIMITS,
       storage: this.gridFsStorage,
     };
   }

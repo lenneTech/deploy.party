@@ -1,7 +1,9 @@
 import { Container } from "../../../container.model";
 import envConfig from "../../../../../../config.env";
+import { directusDatabase } from "../../../../../common/helpers/directus-database.helper";
 
 export function getDirectus(container: Container): string {
+  const database = directusDatabase(container);
   // Additional networks configuration
   const additionalNetworks = container.additionalNetworks || [];
   const extraNetworkDefinitions = additionalNetworks
@@ -23,20 +25,20 @@ ${extraNetworkDefinitions ? '\n' + extraNetworkDefinitions : ''}
 
     services:
       database:
-        image: postgis/postgis:13-master
+        image: ${database.image}
         # Required when running on platform other than amd64, like Apple M1/M2:
         # platform: linux/amd64
         volumes:
-          - directusDb:/var/lib/postgresql/data
+          - ${database.volume}:/var/lib/postgresql/data
         environment:
           POSTGRES_USER: "directus"
-          POSTGRES_PASSWORD: "directus"
+          POSTGRES_PASSWORD: ${database.password}
           POSTGRES_DB: "directus"
         networks:
           - directus-internal
 
       cache:
-        image: redis:6
+        image: ${database.cacheImage}
         networks:
           - directus-internal
 
@@ -94,6 +96,6 @@ ${extraNetworkConnections ? extraNetworkConnections + '\n' : ''}
 
     volumes:
       uploads:
-      directusDb:
+      ${database.volume}:
       `
 }

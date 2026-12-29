@@ -347,6 +347,10 @@ export interface Container {
   customDockerfile?: Maybe<Scalars['String']['output']>;
   /** customImageCommands of Container */
   customImageCommands?: Maybe<Scalars['String']['output']>;
+  /** Image of the database of a Directus service, for example postgis/postgis:17-3.7 */
+  databaseImage?: Maybe<Scalars['String']['output']>;
+  /** Volume of the database of a Directus service */
+  databaseVolume?: Maybe<Scalars['String']['output']>;
   /** deploymentType of Container */
   deploymentType?: Maybe<DeploymentType>;
   /** content of env */
@@ -447,6 +451,10 @@ export interface ContainerCreateInput {
   customDockerfile?: InputMaybe<Scalars['String']['input']>;
   /** customImageCommands of Container */
   customImageCommands?: InputMaybe<Scalars['String']['input']>;
+  /** Image of the database of a Directus service, for example postgis/postgis:17-3.7 */
+  databaseImage?: InputMaybe<Scalars['String']['input']>;
+  /** Volume of the database of a Directus service */
+  databaseVolume?: InputMaybe<Scalars['String']['input']>;
   /** deploymentType of Container */
   deploymentType?: InputMaybe<DeploymentType>;
   /** content of env */
@@ -539,6 +547,10 @@ export interface ContainerInput {
   customDockerfile?: InputMaybe<Scalars['String']['input']>;
   /** customImageCommands of Container */
   customImageCommands?: InputMaybe<Scalars['String']['input']>;
+  /** Image of the database of a Directus service, for example postgis/postgis:17-3.7 */
+  databaseImage?: InputMaybe<Scalars['String']['input']>;
+  /** Volume of the database of a Directus service */
+  databaseVolume?: InputMaybe<Scalars['String']['input']>;
   /** deploymentType of Container */
   deploymentType?: InputMaybe<DeploymentType>;
   /** content of env */
