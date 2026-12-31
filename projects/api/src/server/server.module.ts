@@ -20,6 +20,7 @@ import {ServerController} from './server.controller';
 import {DockerService} from "./common/services/docker.service";
 import {FileService} from "./common/services/file.service";
 import {BullModule} from "@nestjs/bull";
+import {SmtpCheckService} from "./common/services/smtp-check.service";
 import {SystemService} from "./common/services/system.service";
 import {TerminalGateway} from "../terminal.gateway";
 import {AuthService} from "./modules/auth/auth.service";
@@ -83,6 +84,7 @@ import {InventoryModule} from "./modules/inventory/inventory.module";
     },
     FileService,
     DockerService,
+    SmtpCheckService,
     SystemService,
     AuthService,
     TerminalGateway,
