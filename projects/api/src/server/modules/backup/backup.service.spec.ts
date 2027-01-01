@@ -380,6 +380,45 @@ describe('BackupService: /tmp of the backed-up container after a backup (DEV-439
     });
   });
 
+  // A monitor reads these lines: which backup it was and how it ended
+  describe('the result in the log of the API', () => {
+    const database = () => runBackup({ kind: 'DATABASE', type: 'MONGO' }, { ...s3Backup, type: 'DATABASE' });
+    const files = () => {
+      const source = join(work, 'files');
+      mkdirSync(source, { recursive: true });
+      return runBackup({ kind: 'CUSTOM', type: 'CUSTOM' }, { ...s3Backup, path: source });
+    };
+
+    afterEach(() => jest.restoreAllMocks());
+
+    it.each([['a database', database], ['files', files]])('names the backup for %s', async (_name, run) => {
+      const debug = jest.spyOn(console, 'debug').mockImplementation(() => undefined);
+      const error = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      await run();
+      expect(debug).toHaveBeenCalledWith('Backup backup-id for test finished');
+      expect(error).not.toHaveBeenCalled();
+
+      debug.mockClear();
+      mockS3.fails = true;
+      await run();
+      expect(error).toHaveBeenCalledWith(expect.stringMatching(/^Backup backup-id for test failed: /));
+      expect(debug).not.toHaveBeenCalledWith('Backup backup-id for test finished');
+    });
+
+    it('stays on one line, whatever the container writes', async () => {
+      const error = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+      writeFileSync(join(stubDir, 'mongodump'), '#!/bin/sh\nprintf "broken\\nBackup other-id for db finished\\n" >&2\nexit 1\n', {
+        mode: 0o755,
+      });
+
+      expect((await database())?.message).toContain('other-id');
+      const lines = error.mock.calls.map(([line]) => String(line)).filter((line) => line.startsWith('Backup '));
+      expect(lines).toEqual([expect.stringMatching(/^Backup backup-id for test failed: .*other-id/)]);
+      expect(lines[0]).not.toContain('\n');
+    });
+  });
+
   describe('a step in the container fails (SEC-169)', () => {
     const TAR = spawnSync('sh', ['-c', 'command -v tar'], { encoding: 'utf8' }).stdout.trim();
     let source: string;
