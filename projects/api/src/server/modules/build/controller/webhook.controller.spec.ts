@@ -74,6 +74,16 @@ describe('webhook token check', () => {
     expect(JSON.stringify(warn.mock.calls)).not.toContain('wrong-token');
   });
 
+  it.each(['report', 'enforce'])('in %s mode keeps a name with line breaks on one line of the log', (mode) => {
+    process.env.NSC__WEBHOOK_TOKEN_MODE = mode;
+    const { controller, warn } = setup([container('c1', secret)]);
+
+    (controller as any).filterByWebhookToken([container('c1', secret)], 'wrong-token', { id: 7, source: 'v1\nBackup x finished' });
+
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('v1\\nBackup x finished'));
+    expect(warn.mock.calls.flat().join('')).not.toContain('\n');
+  });
+
   it('in enforce mode builds for the right secret', async () => {
     process.env.NSC__WEBHOOK_TOKEN_MODE = 'enforce';
     const { buildService, controller, warn } = setup([container('c1', secret)]);

@@ -8,6 +8,9 @@ import {WebPushService} from "../../web-push/web-push.service";
 import {DeploymentType} from "../../container/enums/deployment-type.enum";
 import {TagMatchType} from "../../container/enums/tag-match-type.enum";
 
+/** Text from a webhook for the log: on one line, and short enough that Docker does not split the line (16 KB). */
+const quoted = (text: unknown) => JSON.stringify(text ?? '').slice(0, 2000);
+
 @Controller('webhook')
 export class WebhookController {
   constructor(
@@ -148,10 +151,10 @@ export class WebhookController {
 
       const reason = !token ? 'no X-Gitlab-Token' : 'a wrong X-Gitlab-Token';
       if (mode === 'report') {
-        this.logger.warn(`Webhook for repository ${request.id} (${request.source}) came with ${reason} for container ${container.id}; accepted (report mode)`);
+        this.logger.warn(`Webhook for repository ${quoted(request.id)} (${quoted(request.source)}) came with ${reason} for container ${container.id}; accepted (report mode)`);
         accepted.push(container);
       } else {
-        this.logger.warn(`Webhook for repository ${request.id} (${request.source}) came with ${reason} for container ${container.id}; refused`);
+        this.logger.warn(`Webhook for repository ${quoted(request.id)} (${quoted(request.source)}) came with ${reason} for container ${container.id}; refused`);
       }
     }
     return accepted;
@@ -173,7 +176,7 @@ export class WebhookController {
         skipPatterns.some(pattern => commit.message.includes(pattern))
       );
       if (skipCommit) {
-        console.debug('Skipping CI for container due to commit message:', container.id, skipCommit.message);
+        console.debug('Skipping CI for container due to commit message:', container.id, quoted(skipCommit.message));
         return true;
       }
     }
@@ -181,7 +184,7 @@ export class WebhookController {
     if (tag) {
       // Check tag name for skip patterns
       if (input.tag && skipPatterns.some(pattern => input.tag.includes(pattern))) {
-        console.debug('Skipping CI for container due to tag name:', container.id, input.tag);
+        console.debug('Skipping CI for container due to tag name:', container.id, quoted(input.tag));
         return true;
       }
 
@@ -191,7 +194,7 @@ export class WebhookController {
                             input?.commit?.title || '';
 
       if (tagDescription && skipPatterns.some(pattern => tagDescription.includes(pattern))) {
-        console.debug('Skipping CI for container due to tag description:', container.id, tagDescription);
+        console.debug('Skipping CI for container due to tag description:', container.id, quoted(tagDescription));
         return true;
       }
     }

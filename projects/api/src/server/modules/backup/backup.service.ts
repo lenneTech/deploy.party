@@ -32,6 +32,12 @@ import {keepMongoUsersScript, MONGO_AUTH_ARGS} from "../../common/helpers/mongo-
 import {downloadToFile, runInContainer, uploadFromContainer} from "../../common/helpers/backup-transfer.helper";
 
 /**
+ * A name or an error text must not look like the result of another backup in the log: no line breaks, and short enough that
+ * Docker does not split the line (16 KB).
+ */
+const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim().slice(0, 2000);
+
+/**
  * Backup service
  */
 @Injectable()
@@ -88,7 +94,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     try {
       await this.mainDbModel.updateOne({ _id: backupId }, update).exec();
     } catch (e) {
-      console.error(`Backup log entry for ${backupId} failed: ${e.message}`);
+      console.error(oneLine(`Backup log entry for ${backupId} failed: ${e.message}`));
     }
   }
 
@@ -102,7 +108,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
         { $push: { restoreLog: { $each: [logEntry], $slice: -this.LOG_LIMIT } } }
       ).exec();
     } catch (e) {
-      console.error(`Restore log entry for ${backupId} failed: ${e.message}`);
+      console.error(oneLine(`Restore log entry for ${backupId} failed: ${e.message}`));
     }
   }
 
@@ -168,7 +174,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
       await run(withTmpCleanup('false', tmpFiles)).catch(() => undefined);
       throw e;
     }
-    await run(withTmpCleanup('true', tmpFiles)).catch((e) => console.error(`Cleanup after backup ${fileName} failed: ${e.message}`));
+    await run(withTmpCleanup('true', tmpFiles)).catch((e) => console.error(oneLine(`Cleanup after backup ${fileName} failed: ${e.message}`)));
   }
 
   /**
@@ -207,7 +213,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     try {
       await this.backup(backup);
     } catch (e) {
-      console.error(`Backup ${backup.id} failed: ${e.message}`);
+      console.error(oneLine(`Backup ${backup.id} failed: ${e.message}`));
       await this.pushLog(getStringIds(backup.id), `Backup failed: ${e.message}`);
     }
   }
@@ -270,7 +276,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
       try {
         this.schedule(backup);
       } catch (e) {
-        console.error(`Schedule of backup ${backup.id} could not be started: ${e.message}`);
+        console.error(oneLine(`Schedule of backup ${backup.id} could not be started: ${e.message}`));
         await this.pushLog(getStringIds(backup.id), `ERROR: Schedule could not be started: ${e.message}`);
       }
     }
@@ -292,7 +298,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
         await this.containerService.updateForce(containerId, {status: ContainerStatus.DEPLOYED});
       }
     } catch (e) {
-      console.error(`Interrupted restores could not be ended: ${e.message}`);
+      console.error(oneLine(`Interrupted restores could not be ended: ${e.message}`));
     }
   }
 
@@ -444,7 +450,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     const folderName = `${project.name.toLowerCase().replace(/\s/g, "_")}-${container.type}`;
 
     if (!dockerId) {
-      console.debug(`Backup for ${container.name} failed because no docker id was found`)
+      console.debug(oneLine(`Backup ${backup.id} for ${container.name} failed because no docker id was found`))
       return;
     }
 
@@ -478,12 +484,12 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     // Not awaited: the caller only starts the backup, the callback reports the result.
     this.storeArchive(backup, {dockerId, fileName, folderName, script: commands.join(' && '), tmpFiles})
       .then(async () => {
-        console.debug(`Backup for ${container.name} finished`);
+        console.debug(oneLine(`Backup ${backup.id} for ${container.name} finished`));
         await this.pushLog(getStringIds(backup.id), 'Finished', { lastBackup: new Date() });
         return BackupStatus.SUCCEEDED;
       })
       .catch((e) => {
-        console.error(`Backup for ${container.name} failed: ${e.message}`);
+        console.error(oneLine(`Backup ${backup.id} for ${container.name} failed: ${e.message}`));
         return BackupStatus.FAILED;
       })
       .then(async (status) => {
@@ -504,7 +510,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
             key: lastBackup?.key || undefined
           });
         } catch (e) {
-          console.debug(`Callback for ${container.name} failed with error ${e}`);
+          console.debug(oneLine(`Callback for ${container.name} failed with error ${e}`));
         }
       });
   }
@@ -566,6 +572,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
         throw new Error(`Containers not running: ${missing.join(', ')}`);
       }
       await this.pushLog(getStringIds(backup.id), 'Finished', { lastBackup: new Date() });
+      console.debug(oneLine(`Backup ${backup.id} for ${container.name} finished`));
 
       if (additionalInfos?.callbackUrl) {
         const endTime = new Date().getTime();
@@ -575,11 +582,11 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
             duration: endTime - startTime
           });
         } catch (e) {
-          console.debug(`Callback for ${container.name} failed with error ${e}`);
+          console.debug(oneLine(`Callback for ${container.name} failed with error ${e}`));
         }
       }
     } catch (error) {
-      console.error(`Service backup failed: ${error}`);
+      console.error(oneLine(`Backup ${backup.id} for ${container.name} failed: ${error}`));
 
       if (additionalInfos?.callbackUrl) {
         const endTime = new Date().getTime();
@@ -589,7 +596,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
             duration: endTime - startTime
           });
         } catch (e) {
-          console.debug(`Callback for ${container.name} failed with error ${e}`);
+          console.debug(oneLine(`Callback for ${container.name} failed with error ${e}`));
         }
       }
     }
@@ -681,7 +688,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
       return;
     }
 
-    console.debug(`Backup for ${container.name} started at ${new Date().toISOString()}`);
+    console.debug(oneLine(`Backup for ${container.name} started at ${new Date().toISOString()}`));
 
     const project = await this.projectService.getProjectByContainer(container);
     const dockerId = await this.dockerService.getId(getStringIds(container.id));
@@ -689,7 +696,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     const folderName = `${project.name.toLowerCase().replace(/\s/g, "_")}-${container.type}`;
 
     if (!dockerId) {
-      console.debug(`Backup for ${container.name} failed because no docker id was found`)
+      console.debug(oneLine(`Backup ${backup.id} for ${container.name} failed because no docker id was found`))
       return;
     }
 
@@ -705,7 +712,8 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     // Not awaited: the caller only starts the backup.
     this.storeArchive(backup, {dockerId, fileName, folderName, script: commands.join(' && '), tmpFiles})
       .then(() => this.pushLog(getStringIds(backup.id), 'Finished', { lastBackup: new Date() }))
-      .catch((e) => console.error(`Backup for ${container.name} failed: ${e.message}`));
+      .then(() => console.debug(oneLine(`Backup ${backup.id} for ${container.name} finished`)))
+      .catch((e) => console.error(oneLine(`Backup ${backup.id} for ${container.name} failed: ${e.message}`)));
   }
 
   async restore(containerId: string, key: string, additionalInfos?: {callbackUrl?: string}) {
@@ -756,7 +764,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
       // Before the request ends: the app shows the log right after it.
       await this.mainDbModel.updateOne({_id: getStringIds(backup.id)}, {$set: {restoreLog: []}}).exec();
     } catch (e) {
-      console.error(`Restore for ${containerId} failed: ${e.message}`);
+      console.error(oneLine(`Restore for ${containerId} failed: ${e.message}`));
       await this.finishRestore(containerId, key, BackupStatus.FAILED, startTime, additionalInfos);
       return;
     }
@@ -764,7 +772,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     const restore = backup.type === BackupType.SERVICE
       ? this.restoreService(containerId, key, backup, additionalInfos)
       : this.runRestore(containerId, key, backup, startTime, additionalInfos, () => run(container, backup, dockerId));
-    restore.catch((e) => console.error(`Restore for ${containerId} failed: ${e.message}`));
+    restore.catch((e) => console.error(oneLine(`Restore for ${containerId} failed: ${e.message}`)));
     return true;
   }
 
@@ -782,7 +790,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
       await run();
     } catch (error) {
       status = BackupStatus.FAILED;
-      console.error(`Restore for ${containerId} failed: ${error?.message ?? error}`);
+      console.error(oneLine(`Restore for ${containerId} failed: ${error?.message ?? error}`));
       await this.pushRestoreLog(getStringIds(backup.id), `ERROR: Restore failed: ${error?.message ?? error}`);
     }
     await this.finishRestore(containerId, key, status, startTime, additionalInfos);
@@ -798,13 +806,13 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
     try {
       await this.containerService.updateForce(containerId, {status: ContainerStatus.DEPLOYED});
     } catch (e) {
-      console.error(`Status of ${containerId} after the restore could not be set: ${e.message}`);
+      console.error(oneLine(`Status of ${containerId} after the restore could not be set: ${e.message}`));
     }
     if (additionalInfos?.callbackUrl) {
       try {
         await axios.post(additionalInfos.callbackUrl, {status, key, duration: new Date().getTime() - startTime});
       } catch (e) {
-        console.debug(`Callback for ${containerId} failed with error ${e}`);
+        console.debug(oneLine(`Callback for ${containerId} failed with error ${e}`));
       }
     }
   }
@@ -957,7 +965,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
       await this.runRestoreScript(dockerId, postgresSwapScript(stamp), log);
     } catch (error) {
       if (!swapStarted) {
-        await this.runRestoreScript(dockerId, postgresDiscardScript(stamp), log).catch((e) => console.error(e));
+        await this.runRestoreScript(dockerId, postgresDiscardScript(stamp), log).catch((e) => console.error(oneLine(`${e}`)));
       }
       throw error;
     } finally {
@@ -974,7 +982,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
         await execa('docker', ['service', 'scale', '--detach=false', `${service.name}=${service.replicas}`], {timeout: 5 * 60 * 1000});
       } catch (e) {
         failed.push(service.name);
-        console.error(`Starting ${service.name} failed: ${e.message}`);
+        console.error(oneLine(`Starting ${service.name} failed: ${e.message}`));
       }
     }
     if (failed.length) {
@@ -1043,7 +1051,7 @@ export class BackupService extends CrudService<Backup, BackupCreateInput, Backup
       return;
     }
 
-    console.debug(`process import of backup for ${container.name} started at ${new Date().toISOString()}`);
+    console.debug(oneLine(`process import of backup for ${container.name} started at ${new Date().toISOString()}`));
     const dockerId = await this.dockerService.getId(getStringIds(container.id));
     const result = await this.findForce({filterQuery: {container: getStringIds(id)}});
     if (!result.length) {
